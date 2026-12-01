@@ -114,6 +114,7 @@ def test_aggr_quote_preserves_quality_provenance_and_failures():
     ("conflict", False),
     ("stale", False),
     ("unavailable", False),
+    ("unknown", False),
     ("verified", True),
 ])
 def test_aggr_quote_fails_closed_on_unusable_snapshot(quality, expired):
@@ -170,7 +171,7 @@ def test_aggr_daily_bars_keep_one_provider_series_and_provenance():
     ]
 
 
-@pytest.mark.parametrize("quality", ["conflict", "stale", "unavailable"])
+@pytest.mark.parametrize("quality", ["conflict", "stale", "unavailable", "unknown"])
 def test_aggr_daily_bars_fail_closed_on_unusable_series(quality):
     session = FakeSession([
         FakeResponse(instrument_payload()),
@@ -199,3 +200,54 @@ def test_manager_prefers_aggr_quote_when_configured():
 
     assert quote is not None
     assert quote.source is RealtimeSource.AGGR
+
+
+def quote_with_previous(previous, observation=11, provider="futu", change=None, price=110):
+    payload = snapshot_payload(quality="single_source")
+    source = {"provider": "futu", "observation_id": 11}
+    fields = payload["fields"]
+    fields["price"] = {"value": price, "provenance": source}
+    fields["previousClose"] = {
+        "value": previous, "provenance": {"provider": provider, "observation_id": observation},
+    }
+    if change is not None:
+        fields["changePct"] = {"value": change, "provenance": source}
+    session = FakeSession([FakeResponse(instrument_payload()), FakeResponse(payload)])
+    with patch("src.config.get_config", return_value=config()):
+        return AggrFetcher(session=session).get_realtime_quote("600089")
+
+
+def test_missing_changes_reach_cross_market_metrics_with_provenance():
+    from datetime import datetime, timezone
+    from src.services.cross_market_theme_service import _quote_metrics, _quote_to_dict
+
+    quote = quote_with_previous(100)
+    assert quote.change_amount == 10
+    assert quote.quality_status == "single_source"
+    assert quote.source_provenance["change_pct"]["derived_from"] == ["price", "previousClose"]
+    row = _quote_to_dict("600089", quote, datetime(2026, 8, 28, 8, tzinfo=timezone.utc), 2)
+    metrics = _quote_metrics([row], 1)
+    assert metrics["average_change_pct"] == 10
+    assert metrics["verified_timestamp_count"] == 1
+
+
+@pytest.mark.parametrize("previous,observation,provider", [
+    (0, 11, "futu"), (None, 11, "futu"), ("inf", 11, "futu"),
+    (100, 12, "futu"), (100, None, "futu"), (100, 11, "other"),
+])
+def test_no_derivation_from_invalid_or_mismatched_inputs(previous, observation, provider):
+    quote = quote_with_previous(previous, observation, provider)
+    assert quote.change_pct is None
+    assert quote.change_amount is None
+
+
+def test_keep_upstream_zero_and_provenance():
+    quote = quote_with_previous(110, change=0)
+    assert quote.change_pct == 0
+    assert "derived_from" not in quote.source_provenance["change_pct"]
+
+
+@pytest.mark.parametrize("price", [None, 0, -10, "inf"])
+def test_invalid_primary_price_is_rejected(price):
+    with pytest.raises(DataFetchError, match="usable price"):
+        quote_with_previous(100, price=price)

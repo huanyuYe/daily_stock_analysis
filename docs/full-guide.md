@@ -448,7 +448,7 @@ A 股个股分析会通过现有 AkShare 依赖 best-effort 拉取两类近期�
 | `AGGR_STOCK_REFRESH_ON_READ` | 读取报价前是否调用 v3 refresh；通常保持关闭，由 aggr 定时采集。 | `false` | 可选 |
 | `AGGR_STOCK_LEGACY_FALLBACK` | aggr 查无标的或拒绝冲突/过期快照时，是否回退到 DSA 旧数据源。迁移验收后可关闭。 | `true` | 可选 |
 
-aggr 报价适配器保留 `schema_version`、`quality_status`、字段级 `source_provenance`、`provider_results` 和 `failed_sources`。只有未过期的 `verified` 或 `single_source` 快照可进入分析；`conflict`、`stale`、`unavailable` 一律 fail closed。日线按单一 provider 的完整序列读取，以市场交易日 `session_date` 对齐不同上游，不跨复权口径拼接 OHLC，并按请求结束时间检查 freshness；DataFrame 的 `attrs` 保留 provider、upstream family、verification/freshness 摘要、source record ID 和逐条 `bar_sources` 来源映射。
+aggr 报价适配器保留 `schema_version`、`quality_status`、字段级 `source_provenance`、`provider_results` 和 `failed_sources`。只有未过期的 `verified` 或 `single_source` 快照可进入分析；`conflict`、`stale`、`unavailable` 一律 fail closed。报价缺少涨跌幅或涨跌额时，DSA 只用同一上游观测的有效现价和昨收补算，字段来源保留 `derived_from`，`missing_fields` 保留上游原始缺项。日线按单一 provider 的完整序列读取，以市场交易日 `session_date` 对齐不同上游，不跨复权口径拼接 OHLC，并按请求结束时间检查 freshness；DataFrame 的 `attrs` 保留 provider、upstream family、verification/freshness 摘要、source record ID 和逐条 `bar_sources` 来源映射。
 
 | 变量名 | 说明 | 默认值 | 必填 |
 |--------|------|--------|:----:|

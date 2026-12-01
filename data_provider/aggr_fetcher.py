@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timedelta
 from threading import RLock
 from typing import Any, Dict, Optional
@@ -12,7 +13,9 @@ import pandas as pd
 import requests
 
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS, normalize_stock_code
-from .realtime_types import RealtimeSource, UnifiedRealtimeQuote, safe_float, safe_int
+from .realtime_types import (
+    RealtimeSource, UnifiedRealtimeQuote, resolve_realtime_change_metrics, safe_float, safe_int,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +145,7 @@ class AggrFetcher(BaseFetcher):
         )
         rows = payload.get("bars")
         quality = str(payload.get("quality_status") or "unavailable")
-        if quality in {"conflict", "stale", "unavailable"}:
+        if quality not in {"verified", "single_source"}:
             raise DataFetchError(
                 f"[Aggr] daily bars rejected for {stock_code}: quality={quality}"
             )
@@ -216,7 +219,7 @@ class AggrFetcher(BaseFetcher):
             self._request_json("POST", f"/v3/stocks/{instrument_id}/refresh", json={})
         snapshot = self._request_json("GET", f"/v3/stocks/{instrument_id}/snapshot")
         quality = str(snapshot.get("quality_status") or "unavailable")
-        if quality in {"conflict", "stale", "unavailable"} or snapshot.get("is_expired"):
+        if quality not in {"verified", "single_source"} or snapshot.get("is_expired"):
             raise DataFetchError(
                 f"[Aggr] quote rejected for {stock_code}: quality={quality}, "
                 f"expired={bool(snapshot.get('is_expired'))}"
@@ -234,6 +237,26 @@ class AggrFetcher(BaseFetcher):
             raw_value = field.get("value")
             values[target_name] = safe_int(raw_value) if target_name == "volume" else safe_float(raw_value)
             provenance[target_name] = field.get("provenance")
+
+        price = values.get("price")
+        if price is None or not math.isfinite(price) or price <= 0:
+            raise DataFetchError(f"[Aggr] quote snapshot for {stock_code} has no usable price")
+        previous = values.get("pre_close")
+        price_source = provenance.get("price") or {}
+        previous_source = provenance.get("pre_close") or {}
+        if (
+            previous is not None and math.isfinite(previous) and previous > 0
+            and isinstance(price_source, dict) and isinstance(previous_source, dict)
+            and price_source.get("provider")
+            and price_source.get("provider") == previous_source.get("provider")
+            and price_source.get("observation_id") is not None
+            and price_source["observation_id"] == previous_source.get("observation_id")
+        ):
+            metrics = resolve_realtime_change_metrics(price=price, pre_close=previous)
+            for key in ("change_pct", "change_amount"):
+                if values.get(key) is None and math.isfinite(metrics[key]):
+                    values[key] = metrics[key]
+                    provenance[key] = {**price_source, "derived_from": ["price", "previousClose"]}
 
         provider_results = snapshot.get("provider_results")
         failed_sources = [
