@@ -16,7 +16,7 @@ if "newspaper" not in sys.modules:
     mock_np.Config = MagicMock()
     sys.modules["newspaper"] = mock_np
 
-from src.search_service import SearchService, TavilySearchProvider
+from src.search_service import SearchResponse, SearchService, TavilySearchProvider
 
 
 class _FakeTavilyClient:
@@ -260,7 +260,12 @@ class TestTavilySearchProvider(unittest.TestCase):
                 news_max_age_days=3,
                 news_strategy_profile="short",
             )
-            intel = service.search_comprehensive_intel("600519", "贵州茅台", max_searches=3)
+            with patch.object(
+                service,
+                "search_stock_research_reports",
+                return_value=SearchResponse(query="600519", results=[], provider="EastMoneyResearch"),
+            ):
+                intel = service.search_comprehensive_intel("600519", "贵州茅台", max_searches=3)
 
         self.assertIn("latest_news", intel)
         self.assertIn("market_analysis", intel)

@@ -71,6 +71,8 @@ class SearchNewsFreshnessTestCase(unittest.TestCase):
             or _response([_result("default", datetime.now().date().isoformat())])
         )
         service._providers[0].search = mock_search
+        # Keep the direct A-share research lookup out of web-provider fixtures.
+        service.search_stock_research_reports = MagicMock(return_value=_response([]))
         return service, mock_search
 
     def test_effective_window_uses_profile_and_news_max_age(self) -> None:
