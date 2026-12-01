@@ -627,6 +627,7 @@ class DataFetcherManager:
         "LongbridgeFetcher": {"hk", "us"},
         "FinnhubFetcher": {"us"},
         "AlphaVantageFetcher": {"us"},
+        "AggrFetcher": {"cn", "hk", "us"},
     }
     _daily_source_health = CircuitBreaker(failure_threshold=3, cooldown_seconds=300.0)
     _CONCEPT_RANKINGS_CACHE_TTL_SECONDS = 300.0
@@ -1175,6 +1176,16 @@ class DataFetcherManager:
         yfinance = YfinanceFetcher()
         optional_fetchers: List[BaseFetcher] = []
 
+        aggr_stock_base_url = (getattr(config, "aggr_stock_base_url", None) or "").strip()
+        if aggr_stock_base_url:
+            from .aggr_fetcher import AggrFetcher
+            optional_fetchers.append(AggrFetcher())
+        else:
+            logger.debug(
+                "[data source init] skip AggrFetcher because "
+                "AGGR_STOCK_BASE_URL is not configured"
+            )
+
         tushare_token = (getattr(config, "tushare_token", None) or "").strip()
         if tushare_token:
             optional_fetchers.append(TushareFetcher())  # 会根据 Token 配置自动调整优先级
@@ -1273,9 +1284,13 @@ class DataFetcherManager:
             DataFetchError: 所有数据源都失败时抛出
         """
         from .us_index_mapping import is_us_index_code, is_us_stock_code
+        from src.config import get_config
 
         # Normalize code (strip SH/SZ prefix etc.)
         stock_code = normalize_stock_code(stock_code)
+        aggr_legacy_fallback = getattr(
+            get_config(), "aggr_stock_legacy_fallback", True
+        )
 
         fetchers = self._get_fetchers_snapshot()
         errors = []
@@ -1291,6 +1306,7 @@ class DataFetcherManager:
         is_jp = (not is_us) and (not is_hk) and _is_jp_market(stock_code)
         is_kr = (not is_us) and (not is_hk) and _is_kr_market(stock_code)
         is_tw = (not is_us) and (not is_hk) and _is_tw_market(stock_code)
+
         market = "us" if is_us else "hk" if is_hk else "jp" if is_jp else "kr" if is_kr else "tw" if is_tw else "cn"
         if market != "cn":
             fetchers = self._filter_daily_fetchers_for_market(fetchers, market)
@@ -1312,9 +1328,9 @@ class DataFetcherManager:
                 # 指数始终 YFinance 首选（Longbridge 不提供指数K线）
                 source_order = ["YfinanceFetcher", "FinnhubFetcher"]
             elif prefer_lb:
-                source_order = ["LongbridgeFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "TencentFetcher", "YfinanceFetcher"]
+                source_order = ["AggrFetcher", "LongbridgeFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "TencentFetcher", "YfinanceFetcher"]
             else:
-                source_order = ["FinnhubFetcher", "AlphaVantageFetcher", "TencentFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
+                source_order = ["AggrFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "TencentFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
             market_label = "美股指数" if is_us_index else "美股"
 
             for order_index, src_name in enumerate(source_order):
@@ -1400,6 +1416,8 @@ class DataFetcherManager:
                         )
                         self._record_daily_source_failure(fetcher, market, error_reason)
                         errors.append(error_msg)
+                        if fetcher.name == "AggrFetcher" and not aggr_legacy_fallback:
+                            raise DataFetchError(error_msg) from e
                     break
 
             error_summary = f"{market_label} {stock_code} 获取失败:\n" + "\n".join(errors)
@@ -1481,6 +1499,8 @@ class DataFetcherManager:
                 )
                 self._record_daily_source_failure(fetcher, market, error_reason)
                 errors.append(error_msg)
+                if fetcher.name == "AggrFetcher" and not aggr_legacy_fallback:
+                    raise DataFetchError(error_msg) from e
                 if attempt < total_fetchers:
                     next_fetcher = fetchers[attempt]
                     logger.info(f"[数据源切换] {stock_code}: [{fetcher.name}] -> [{next_fetcher.name}]")
@@ -1686,6 +1706,7 @@ class DataFetcherManager:
             "AlphaVantageFetcher": "alphavantage",
             "EfinanceFetcher": "efinance",
             "TushareFetcher": "tushare",
+            "AggrFetcher": "aggr",
         }
         return mapping.get(fetcher_name, fetcher_name.replace("Fetcher", "").lower())
 
@@ -1770,6 +1791,23 @@ class DataFetcherManager:
         is_kr = (not is_us) and (not is_hk) and _is_kr_market(stock_code)
         is_tw = (not is_us) and (not is_hk) and _is_tw_market(stock_code)
 
+        aggr_fallback_from: Optional[str] = None
+        if not (is_jp or is_kr or is_tw or is_us_index) and self._get_fetcher_by_name(
+            "AggrFetcher", capability="realtime_quote"
+        ) is not None:
+            aggr_quote = self._try_fetcher_quote(stock_code, "AggrFetcher")
+            if aggr_quote is not None:
+                logger.info("[实时行情] %s 使用 aggr Service 融合快照", stock_code)
+                return aggr_quote
+            aggr_fallback_from = "aggr"
+            if not getattr(config, "aggr_stock_legacy_fallback", True):
+                if log_final_failure:
+                    logger.info(
+                        "[实时行情] %s aggr Service 失败且旧数据源回退已关闭",
+                        stock_code,
+                    )
+                return None
+
         if is_jp or is_kr or is_tw:
             market_label = "日股" if is_jp else "韩股" if is_kr else "台股"
             quote = self._try_fetcher_quote(stock_code, "YfinanceFetcher")
@@ -1800,7 +1838,9 @@ class DataFetcherManager:
 
             primary_token = self._realtime_fetcher_token(primary_src, **primary_kw)
             primary_quote = self._try_fetcher_quote(stock_code, primary_src, **primary_kw)
-            fallback_from = primary_token if primary_quote is None else None
+            fallback_from = aggr_fallback_from or (
+                primary_token if primary_quote is None else None
+            )
             if primary_quote is not None:
                 logger.info(f"[实时行情] {market_label} {stock_code} 成功获取 (来源: {primary_src})")
             primary_quote = self._supplement_quote(
@@ -1833,7 +1873,7 @@ class DataFetcherManager:
         ]
         
         errors = []
-        failed_sources: List[str] = []
+        failed_sources: List[str] = [aggr_fallback_from] if aggr_fallback_from else []
         # primary_quote holds the first successful result; we may supplement
         # missing fields (volume_ratio, turnover_rate, etc.) from later sources.
         primary_quote = None
