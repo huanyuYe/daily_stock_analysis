@@ -328,7 +328,7 @@ def test_repeated_lowering_from_shared_input_does_not_cross_pollute_results():
     assert original["messages"][0]["content"] == "stable rules"
 
 
-def test_litellm_openai_prompt_cache_key_is_not_passed_through_without_verified_capture():
+def test_unverified_openai_prompt_cache_hint_does_not_reach_litellm_wire():
     sanitized_env = os.environ.copy()
     for key in (
         "OPENAI_API_KEY",
@@ -357,6 +357,9 @@ def test_litellm_openai_prompt_cache_key_is_not_passed_through_without_verified_
         import json
         import threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
+        from types import SimpleNamespace
+
+        from src.llm.provider_cache import ProviderCacheRouteContext, apply_prompt_cache_hints
 
         try:
             import litellm
@@ -404,16 +407,26 @@ def test_litellm_openai_prompt_cache_key_is_not_passed_through_without_verified_
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            litellm.completion(
-                model="openai/test-model",
-                api_base=f"http://127.0.0.1:{server.server_port}/v1",
-                api_key="sk-test",
-                messages=[{"role": "user", "content": "hello"}],
-                prompt_cache_key="cache-key",
-                max_tokens=1,
-                timeout=5,
-                num_retries=0,
+            model = "openai/test-model"
+            request = {
+                "model": model,
+                "api_base": f"http://127.0.0.1:{server.server_port}/v1",
+                "api_key": "sk-test",
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 1,
+                "timeout": 5,
+                "num_retries": 0,
+            }
+            # The loopback capture stands in for the direct OpenAI transport.
+            hint = apply_prompt_cache_hints(
+                request,
+                ProviderCacheRouteContext(
+                    model=model, provider="openai", api_surface="chat_completions"
+                ),
+                SimpleNamespace(llm_prompt_cache_hints_enabled=True),
             )
+            assert hint.disabled_reason == "capability_not_verified"
+            litellm.completion(**hint.call_kwargs)
             if not request_seen.wait(timeout=10):
                 raise AssertionError("LiteLLM did not send request to local capture server")
         finally:

@@ -144,6 +144,7 @@ def resolve_realtime_change_metrics(
 
 class RealtimeSource(Enum):
     """实时行情数据源"""
+    AGGR = "aggr"                     # aggr Service 多源融合快照
     EFINANCE = "efinance"           # 东方财富（efinance库）
     AKSHARE_EM = "akshare_em"       # 东方财富（akshare库）
     AKSHARE_SINA = "akshare_sina"   # 新浪财经
@@ -185,6 +186,11 @@ class UnifiedRealtimeQuote:
     trade_status: Optional[str] = None           # Provider 原始交易状态的稳定文本
     is_delayed: Optional[bool] = None             # Provider 明确标记延迟时使用
     entitlement_level: Optional[str] = None       # Provider 可验证的行情权限等级
+    schema_version: Optional[str] = None          # aggr 协议版本
+    quality_status: Optional[str] = None          # verified/single_source/conflict/stale/unavailable
+    source_provenance: Optional[Dict[str, Any]] = None  # 字段级来源与观测时间
+    provider_results: Optional[list[Dict[str, Any]]] = None  # 各上游拉取结果
+    failed_sources: Optional[list[Dict[str, Any]]] = None     # 明确失败的上游及原因
     
     # === 核心价格数据（几乎所有源都有）===
     price: Optional[float] = None           # 最新价
@@ -227,6 +233,8 @@ class UnifiedRealtimeQuote:
             'fetched_at', 'provider_timestamp', 'is_stale', 'stale_seconds',
             'fallback_from', 'market', 'currency', 'data_quality', 'missing_fields',
             'trade_session', 'trade_status', 'is_delayed', 'entitlement_level',
+            'schema_version', 'quality_status', 'source_provenance',
+            'provider_results', 'failed_sources',
             'price', 'change_pct', 'change_amount', 'volume', 'amount',
             'volume_ratio', 'turnover_rate', 'amplitude',
             'open_price', 'high', 'low', 'pre_close',

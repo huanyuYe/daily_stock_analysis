@@ -371,6 +371,10 @@ Current boundary: event type and impact are deterministic keyword classification
 
 ### Data Source Configuration
 
+An optional Aggr service supplies persisted daily bars and quote snapshots for mainland China, Hong Kong and US equities. Set `AGGR_STOCK_BASE_URL` to the service URL to give it priority. The HTTP timeout is controlled by `AGGR_STOCK_TIMEOUT_SECONDS` (default `10`). Keep `AGGR_STOCK_REFRESH_ON_READ=false` for scheduled collection. Set `AGGR_STOCK_LEGACY_FALLBACK=false` to restrict equity requests to Aggr.
+
+Fresh verified and single-source quotes preserve field provenance and provider failures. Conflicting, expired or unavailable quotes are rejected. If the change or percentage is missing, DSA can derive it from a positive price and previous close from the same provider observation. Field provenance records the inputs and `missing_fields` retains the upstream gaps. Daily bars keep one provider's series, session dates and source records.
+
 | Variable | Description | Default | Required |
 |--------|------|--------|:----:|
 | `TUSHARE_TOKEN` | Tushare Pro Token | - | Optional |

@@ -886,6 +886,10 @@ class Config:
     tickflow_batch_size: int = 5
     finnhub_api_key: Optional[str] = None
     alphavantage_api_key: Optional[str] = None
+    aggr_stock_base_url: Optional[str] = None
+    aggr_stock_timeout_seconds: float = 10.0
+    aggr_stock_refresh_on_read: bool = False
+    aggr_stock_legacy_fallback: bool = True
     longbridge_app_key: Optional[str] = None
     longbridge_app_secret: Optional[str] = None
     longbridge_access_token: Optional[str] = None
@@ -1812,6 +1816,19 @@ class Config:
             tickflow_batch_size=parse_env_int(os.getenv('TICKFLOW_BATCH_SIZE'), 5, field_name='TICKFLOW_BATCH_SIZE', minimum=1),
             finnhub_api_key=os.getenv('FINNHUB_API_KEY') or None,
             alphavantage_api_key=os.getenv('ALPHAVANTAGE_API_KEY') or None,
+            aggr_stock_base_url=os.getenv('AGGR_STOCK_BASE_URL') or None,
+            aggr_stock_timeout_seconds=parse_env_float(
+                os.getenv('AGGR_STOCK_TIMEOUT_SECONDS'),
+                10.0,
+                field_name='AGGR_STOCK_TIMEOUT_SECONDS',
+                minimum=0.1,
+            ),
+            aggr_stock_refresh_on_read=parse_env_bool(
+                os.getenv('AGGR_STOCK_REFRESH_ON_READ'), default=False
+            ),
+            aggr_stock_legacy_fallback=parse_env_bool(
+                os.getenv('AGGR_STOCK_LEGACY_FALLBACK'), default=True
+            ),
             longbridge_app_key=os.getenv('LONGBRIDGE_APP_KEY') or None,
             longbridge_app_secret=os.getenv('LONGBRIDGE_APP_SECRET') or None,
             longbridge_access_token=os.getenv('LONGBRIDGE_ACCESS_TOKEN') or None,
