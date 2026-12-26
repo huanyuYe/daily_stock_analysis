@@ -62,6 +62,8 @@ English | [简体中文](../README.md) | [繁體中文](README_CHT.md)
 
 > The project includes free market-data sources such as AkShare, Baostock, and YFinance and can run without extra data-source credentials. These free sources can be rate-limited, change upstream contracts, or fluctuate by network condition, so stability is not guaranteed. For scheduled runs, batch analysis, or steadier quotes, configure token-based sources such as TickFlow, Tushare, or Longbridge; market coverage, Actions mappings, and fallback rules are documented in [Data Source Configuration](./full-guide_EN.md#data-source-configuration).
 
+> Set `AGGR_STOCK_BASE_URL` to prefer stored multi-source Aggr quotes for mainland Chinese, Hong Kong and US stocks. The adapter rejects conflicting, stale, expired or unavailable snapshots. Use `AGGR_STOCK_LEGACY_FALLBACK` to control fallback to the existing providers.
+
 ## 🚀 Quick Start
 
 ### Option 1: GitHub Actions (Recommended)

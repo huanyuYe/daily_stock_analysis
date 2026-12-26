@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 
 from src.services.cross_market_theme_service import (
     CrossMarketThemeService,
+    _render_close,
+    _render_morning,
     load_theme_catalog,
     merge_watchlist,
     parse_market_review_rankings,
@@ -262,7 +264,14 @@ def test_morning_and_close_reports_form_a_same_day_validation_loop():
         assert [item["code"] for item in cloud["targets"]] == ["HK00700", "002409"]
         assert cloud["targets"][0]["report_action"] == "持有"
         assert {"ORCL", "HK00700", "ALB"}.issubset(set(regulatory.calls))
-        assert "上午结论属于待验证假设" in Path(morning["report"]).read_text(encoding="utf-8")
+        morning_text = Path(morning["report"]).read_text(encoding="utf-8")
+        assert "主线观察 · 美股收盘映射" in morning_text
+        assert "**整体判断：**" in morning_text
+        assert "AI 云｜强化" in morning_text
+        assert "锂资源｜走弱" in morning_text
+        assert "## 数据完整性" not in morning_text
+        assert "官方披露检查" not in morning_text
+        assert "美股代理：" not in morning_text
 
         now_holder[0] = datetime(2026, 8, 13, 16, 50, tzinfo=SHANGHAI)
         _write_report(reports, "cn", "postmarket", pre_report, now_holder[0])
@@ -298,7 +307,15 @@ def test_morning_and_close_reports_form_a_same_day_validation_loop():
         assert close_snapshot["themes"][0]["validation_scope"] == "watchlist_and_board"
         assert close_snapshot["themes"][0]["board_alignment"] == "aligned"
         assert close_snapshot["themes"][1]["board_alignment"] == "aligned"
-        assert "主线验证不覆盖个股估值" in Path(close["report"]).read_text(encoding="utf-8")
+        close_text = Path(close["report"]).read_text(encoding="utf-8")
+        assert "主线观察 · A/HK 收盘验证" in close_text
+        assert "**整体判断：**" in close_text
+        assert "AI 云｜已验证" in close_text
+        assert "锂资源｜下行已验证" in close_text
+        assert "主线验证不覆盖个股估值" in close_text
+        assert "## 数据完整性" not in close_text
+        assert "港股官方披露检查" not in close_text
+        assert "验证范围=" not in close_text
 
 
 def test_stale_us_report_fails_closed_before_quote_calls():
@@ -362,3 +379,63 @@ def test_official_failure_is_visible_and_prevents_complete_evidence_claim():
     assert snapshot["themes"][0]["direction"] == "strengthening"
     assert snapshot["themes"][0]["evidence_complete"] is False
     assert snapshot["themes"][0]["official_checks"][0]["check_status"] == "failed"
+    assert "官方披露未完成核验" in result["content"]
+    assert "行情覆盖不足" not in result["content"]
+
+
+def test_morning_summary_and_details_highlight_the_same_declines():
+    themes = [
+        {
+            "label": f"方向{n}",
+            "direction": "weakening",
+            "proxy_metrics": {"average_change_pct": -n, "positive_ratio": 0},
+        }
+        for n in (1, 2, 3)
+    ]
+    report = _render_morning({"themes": themes})
+    assert "承压方向是方向3、方向2" in report
+    assert "### 1. 方向3｜走弱" in report
+
+
+def test_close_distinguishes_unverified_disclosures_from_insufficient_quotes():
+    themes = [
+        {"label": "样本", "validation": "confirmed", "official_checks": [{"check_status": "failed"}]},
+        {"label": "缺失", "validation": "unavailable"},
+    ]
+    report = _render_close({"themes": themes})
+    assert "0 条分化待观察" in report
+    assert "1 条主线行情覆盖不足" in report
+    assert "官方披露未完成核验" in report
+    assert "缺失｜" not in report
+    themes[0]["official_checks"][0]["check_status"] = "empty"
+    assert "数据提示" not in _render_close({"themes": themes[:1]})
+
+
+def test_editorial_morning_output_limits_detail_without_mutating_snapshot():
+    themes = []
+    for index in range(5):
+        themes.append(
+            {
+                "label": f"主题{index}",
+                "direction": "strengthening" if index < 3 else "mixed",
+                "proxy_metrics": {
+                    "average_change_pct": 5 - index,
+                    "positive_ratio": 1,
+                },
+                "targets": [{"name": f"标的{index}", "code": f"CODE{index}"}],
+                "news": [
+                    {"title": "保留的催化", "url": "https://example.com/1", "source": "RSS"},
+                    {"title": "不展示的第二条催化", "url": "https://example.com/2", "source": "RSS"},
+                ],
+                "evidence_complete": True,
+            }
+        )
+    snapshot = {"as_of": "2026-08-13T09:25:00+08:00", "themes": themes}
+
+    rendered = _render_morning(snapshot)
+
+    assert rendered.count("### ") == 4
+    assert rendered.count("保留的催化") == 4
+    assert "不展示的第二条催化" not in rendered
+    assert len(snapshot["themes"]) == 5
+    assert len(snapshot["themes"][0]["news"]) == 2

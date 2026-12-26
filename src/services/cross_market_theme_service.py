@@ -749,197 +749,211 @@ class CrossMarketThemeService:
 
 
 def _render_morning(snapshot: Mapping[str, Any]) -> str:
+    themes = list(snapshot.get("themes") or [])
+    featured = _select_morning_themes(themes)
+    strengthening = sum(item.get("direction") == "strengthening" for item in themes)
+    weakening = sum(item.get("direction") == "weakening" for item in themes)
+    unavailable = sum(item.get("direction") == "unavailable" for item in themes)
+    lead_up = [item["label"] for item in featured if item.get("direction") == "strengthening"][:2]
+    lead_down = [item["label"] for item in featured if item.get("direction") == "weakening"][:2]
+
+    summary_parts = [f"隔夜主线中，{strengthening} 条强化、{weakening} 条走弱"]
+    if lead_up:
+        summary_parts.append("相对占优的是" + "、".join(lead_up))
+    if lead_down:
+        summary_parts.append("承压方向是" + "、".join(lead_down))
+    if not lead_up and not lead_down:
+        summary_parts.append("暂未形成一致的强弱方向")
+
     lines = [
-        "# 跨市场主线跟踪 · 美股收盘映射",
+        "# 主线观察 · 美股收盘映射",
         "",
-        f"> 截至北京时间 {snapshot['as_of']}。观察美股已完成交易时段的产业代理表现，映射至当前 A/HK 关注池；不替代逐股买卖结论。",
+        f"**{_display_time(snapshot.get('as_of'))} 盘前观点**",
         "",
-        "## 主线概览",
+        "**整体判断：**" + "，".join(summary_parts) + "。",
         "",
-        "| 排名 | 主线 | 美股代理均值 | 上涨广度 | 方向 | A/HK 关注标的 | 证据完整性 |",
-        "|---:|---|---:|---:|---|---|---|",
+        "## 重点主线",
+        "",
     ]
-    for index, theme in enumerate(snapshot.get("themes") or [], 1):
-        metrics = theme["proxy_metrics"]
+    if not featured:
+        lines.extend(["当前可核验行情不足，今天不强行提炼产业主线。", ""])
+    for index, theme in enumerate(featured, 1):
+        metrics = theme.get("proxy_metrics") or {}
         lines.append(
-            f"| {index} | {theme['label']} | {_pct(metrics.get('average_change_pct'))} | "
-            f"{_ratio(metrics.get('positive_ratio'))} | {_direction_label(theme.get('direction'))} | "
-            f"{', '.join(target['code'] for target in theme['targets'])} | "
-            f"{'完整' if theme.get('evidence_complete') else '部分'} |"
+            f"### {index}. {theme['label']}｜{_direction_label(theme.get('direction'))}"
         )
-    lines.extend(["", "## 分主题证据", ""])
-    for theme in snapshot.get("themes") or []:
-        lines.append(f"### {theme['label']} · {_direction_label(theme.get('direction'))}")
         lines.append("")
-        lines.append("- 美股代理：" + _render_quote_list(theme.get("proxies") or []))
         lines.append(
-            "- 美股板块榜单：" + _render_board_evidence(theme.get("board_evidence") or {})
+            f"- **判断依据：**隔夜产业代理平均 {_pct(metrics.get('average_change_pct'))}，"
+            f"上涨占比 {_ratio(metrics.get('positive_ratio'))}。"
         )
-        lines.append("- A/HK 映射：" + _render_target_list(theme.get("targets") or []))
         if theme.get("news"):
-            lines.append("- 事件证据：")
-            for item in theme["news"]:
-                published = item.get("published_at") or item.get("fetched_at") or "时间未知"
-                lines.append(
-                    f"  - [{_escape_link_text(item.get('title') or '未命名资讯')}]({item.get('url')}) "
-                    f"— {item.get('source')}，{published}（{item.get('time_basis')}）"
-                )
-        else:
-            lines.append("- 事件证据：精选资讯池在当前窗口内未命中；不能据此推断不存在催化。")
-        lines.append("- 官方披露检查：" + _render_official(theme.get("official_checks") or []))
+            lines.append("- **催化线索：**" + _render_headline(theme["news"][0]))
+        lines.append(
+            "- **A/HK 观察：**" + _render_compact_targets(theme.get("targets") or [])
+        )
         lines.append("")
-    lines.extend(_render_source_status(snapshot))
-    lines.extend(
-        [
-            "",
-            "## 判定边界",
-            "",
-            "- ‘强化/走弱’要求代理均值与多数方向同时满足阈值；‘分化’表示代理之间未形成一致方向。",
-            "- 资讯只做事件证据，缺少发布时间的条目按抓取时间标注且降低可验证性；官方披露失败会让证据完整性降级。",
-            "- 上午结论属于待验证假设，下午报告会用 A/HK 实际收盘涨跌与逐股报告观点进行确认或证伪。",
-        ]
+    lines.extend(["## 今日观察", ""])
+    lines.append(
+        "下午重点看上述方向能否在 A/HK 形成板块扩散。若只涨少数映射标的，仍按局部分化处理。"
     )
+    lines.extend(_coverage_note(themes, unavailable))
+    lines.extend(["", "*主线观点不替代个股估值、仓位、止损和买卖决策。*"])
     return "\n".join(lines)
 
 
 def _render_close(snapshot: Mapping[str, Any]) -> str:
+    themes = list(snapshot.get("themes") or [])
+    featured = _select_close_themes(themes)
+    confirmed = sum(item.get("validation") == "confirmed" for item in themes)
+    downside = sum(item.get("validation") == "confirmed_downside" for item in themes)
+    falsified = sum(item.get("validation") == "falsified" for item in themes)
+    mixed = sum(item.get("validation") == "mixed" for item in themes)
+    unavailable = sum(item.get("validation") == "unavailable" for item in themes)
+
     lines = [
-        "# 跨市场主线复盘 · A/HK 收盘验证",
+        "# 主线观察 · A/HK 收盘验证",
         "",
-        f"> 截至北京时间 {snapshot['as_of']}；上午基线 {snapshot.get('morning_as_of')}。本报告只验证跨市场催化是否传导，不自动生成买卖指令。",
+        f"**{_display_time(snapshot.get('as_of'))} 收盘观点**",
         "",
-        "## 验证概览",
+        f"**整体判断：**上午主线中，{confirmed} 条上行得到验证、{downside} 条下行得到验证、"
+        f"{falsified} 条被市场证伪，{mixed} 条分化待观察。",
         "",
-        "| 主线 | 上午假设 | A/HK 均值 | 上涨广度 | 板块榜单 | 验证结果 | 数据覆盖 |",
-        "|---|---|---:|---:|---|---|---:|",
+        "## 主线复盘",
+        "",
     ]
-    for theme in snapshot.get("themes") or []:
-        metrics = theme["target_metrics"]
+    if not featured:
+        lines.extend(["A/HK 收盘数据不足，暂不对上午主线作方向性验证。", ""])
+    for index, theme in enumerate(featured, 1):
+        metrics = theme.get("target_metrics") or {}
         lines.append(
-            f"| {theme['label']} | {_direction_label(theme.get('morning_direction'))} | "
-            f"{_pct(metrics.get('average_change_pct'))} | {_ratio(metrics.get('positive_ratio'))} | "
-            f"{_board_alignment_label(theme.get('board_alignment'))} | "
-            f"{_validation_label(theme.get('validation'))} | {_ratio(metrics.get('coverage_ratio'))} |"
+            f"### {index}. {theme['label']}｜{_validation_label(theme.get('validation'))}"
         )
-    lines.extend(["", "## 分主题复盘", ""])
-    for theme in snapshot.get("themes") or []:
-        lines.append(f"### {theme['label']} · {_validation_label(theme.get('validation'))}")
         lines.append("")
         lines.append(
-            f"- 上午美股假设：{_direction_label(theme.get('morning_direction'))}；"
-            f"代理均值 {_pct((theme.get('morning_proxy_metrics') or {}).get('average_change_pct'))}。"
+            f"- **市场表现：**上午判断为{_direction_label(theme.get('morning_direction'))}，"
+            f"A/HK 映射标的平均 {_pct(metrics.get('average_change_pct'))}，"
+            f"上涨占比 {_ratio(metrics.get('positive_ratio'))}。"
         )
-        lines.append("- A/HK 收盘表现：" + _render_target_list(theme.get("targets") or [], include_quote=True))
         lines.append(
-            "- A/HK 板块榜单："
-            + _render_board_evidence(theme.get("board_evidence") or {})
-            + f"；验证范围={theme.get('validation_scope')}。"
+            "- **标的反馈：**"
+            + _render_compact_targets(theme.get("targets") or [], include_quote=True)
+        )
+        lines.append(
+            "- **板块印证：**" + _render_compact_board_view(theme)
         )
         if theme.get("news"):
-            lines.append("- 日内新增事件：")
-            for item in theme["news"]:
-                published = item.get("published_at") or item.get("fetched_at") or "时间未知"
-                lines.append(
-                    f"  - [{_escape_link_text(item.get('title') or '未命名资讯')}]({item.get('url')}) "
-                    f"— {item.get('source')}，{published}（{item.get('time_basis')}）"
-                )
-        else:
-            lines.append("- 日内新增事件：精选资讯池未命中，不作为无事件的证明。")
-        lines.append("- 港股官方披露检查：" + _render_official(theme.get("official_checks") or []))
+            lines.append("- **日内催化：**" + _render_headline(theme["news"][0]))
         lines.append("")
-    lines.extend(_render_source_status(snapshot))
-    lines.extend(
-        [
-            "",
-            "## 验证规则",
-            "",
-            "- 同向且均值达到 0.5%、多数标的同向，记为‘已验证’；反向达到同一阈值，记为‘已证伪’；其余为‘分化/待观察’。",
-            "- 行情覆盖不足 60% 时直接标为‘数据不足’，不会用少数样本替代板块结论。",
-            "- 逐股报告动作与主线方向是两个层次：主线验证不覆盖个股估值、位置、止损和持仓约束。",
-        ]
+    lines.extend(["## 次日关注", ""])
+    lines.append(
+        "已验证方向观察能否延续，已证伪方向暂停追随。分化方向等待板块与多数标的重新同向。"
     )
+    lines.extend(_coverage_note(themes, unavailable))
+    lines.extend(["", "*主线验证不覆盖个股估值、仓位、止损和持仓约束。*"])
     return "\n".join(lines)
 
 
-def _render_source_status(snapshot: Mapping[str, Any]) -> list[str]:
-    lines = ["", "## 数据完整性", ""]
-    for name, item in (snapshot.get("source_reports") or {}).items():
-        suffix = f"，age={item.get('age_hours')}h" if item.get("age_hours") is not None else ""
-        lines.append(
-            f"- {name}: {item.get('status')}{suffix}；"
-            f"{_report_path_label(item.get('path'))}"
-        )
-    news = snapshot.get("news_status") or {}
-    refresh = news.get("refresh") or {}
-    lines.append(
-        f"- 精选资讯池：recent={news.get('recent_item_count', 0)}，"
-        f"refresh_ok={refresh.get('ok')}，query_errors={len(news.get('query_errors') or [])}。"
-    )
-    unmapped = snapshot.get("unmapped_watchlist") or []
-    lines.append(f"- 未映射关注标的：{', '.join(unmapped) if unmapped else '无'}。")
-    return lines
+def _coverage_note(themes: Sequence[Mapping[str, Any]], unavailable: int) -> list[str]:
+    notes = []
+    if unavailable:
+        notes.append(f"{unavailable} 条主线行情覆盖不足，未作方向性判断")
+    if any(
+        check.get("check_status") not in {"available", "empty"}
+        for theme in themes
+        for check in theme.get("official_checks") or []
+    ):
+        notes.append("部分官方披露未完成核验，相关方向仅作观察")
+    return ["", "> 数据提示：" + "。".join(notes) + "。"] if notes else []
 
 
-def _render_quote_list(rows: Sequence[Mapping[str, Any]]) -> str:
-    if not rows:
-        return "无可用代理行情"
-    parts = []
-    for row in rows:
-        if row.get("status") != "available":
-            parts.append(f"{row.get('code')}=失败")
-            continue
-        time_flag = "可核时" if row.get("timestamp_verified") else "时间未核"
-        parts.append(
-            f"{row.get('name') or row.get('code')}({row.get('code')}) {_pct(row.get('change_pct'))} "
-            f"[{row.get('source')},{time_flag}]"
-        )
-    return "；".join(parts)
+def _select_morning_themes(
+    themes: Sequence[Mapping[str, Any]], *, limit: int = 4
+) -> list[Mapping[str, Any]]:
+    """Pick edited highlights while leaving the full evidence snapshot untouched."""
+
+    def magnitude(item: Mapping[str, Any]) -> float:
+        value = _safe_float((item.get("proxy_metrics") or {}).get("average_change_pct"))
+        return abs(value) if value is not None else -1.0
+
+    selected: list[Mapping[str, Any]] = []
+    for direction in ("strengthening", "weakening"):
+        bucket = [item for item in themes if item.get("direction") == direction]
+        bucket.sort(key=magnitude, reverse=True)
+        selected.extend(bucket[:2])
+    remainder = [
+        item
+        for item in themes
+        if item not in selected and item.get("direction") != "unavailable"
+    ]
+    remainder.sort(key=magnitude, reverse=True)
+    selected.extend(remainder[: max(0, limit - len(selected))])
+    return selected[:limit]
 
 
-def _render_target_list(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    include_quote: bool = False,
+def _select_close_themes(
+    themes: Sequence[Mapping[str, Any]], *, limit: int = 4
+) -> list[Mapping[str, Any]]:
+    priority = {
+        "confirmed": 0,
+        "confirmed_downside": 1,
+        "falsified": 2,
+        "mixed": 3,
+    }
+
+    def key(item: Mapping[str, Any]) -> tuple[int, float]:
+        value = _safe_float((item.get("target_metrics") or {}).get("average_change_pct"))
+        return (priority.get(str(item.get("validation")), 99), -(abs(value) if value is not None else -1.0))
+
+    eligible = [item for item in themes if item.get("validation") != "unavailable"]
+    return sorted(eligible, key=key)[:limit]
+
+
+def _render_compact_targets(
+    rows: Sequence[Mapping[str, Any]], *, include_quote: bool = False, limit: int = 5
 ) -> str:
-    parts = []
-    for row in rows:
+    parts: list[str] = []
+    for row in rows[:limit]:
         label = f"{row.get('name') or row.get('code')}({row.get('code')})"
         if include_quote:
             quote = row.get("quote") or {}
-            label += f" {_pct(quote.get('change_pct')) if quote.get('status') == 'available' else '行情失败'}"
-        if row.get("report_action"):
-            label += f" / 逐股:{row.get('report_action')}·{row.get('report_trend')}"
-        parts.append(label)
-    return "；".join(parts) if parts else "无当前关注标的"
-
-
-def _render_official(rows: Sequence[Mapping[str, Any]]) -> str:
-    if not rows:
-        return "本主线没有需要单独查询的 SEC/HKEX 发行人"
-    parts = []
-    for row in rows:
-        recent = row.get("recent_filings") or []
-        label = f"{row.get('code')}={row.get('check_status')}"
-        if recent:
-            filing = recent[0]
-            label += f"，最新[{filing.get('form_type') or 'disclosure'}] {filing.get('title')}"
-        parts.append(label)
-    return "；".join(parts)
-
-
-def _render_board_evidence(evidence: Mapping[str, Any]) -> str:
-    parts = []
-    for direction, label in (("leaders", "领涨"), ("laggards", "领跌")):
-        rows = evidence.get(direction) or []
-        if rows:
-            parts.append(
-                f"{label}:"
-                + "、".join(
-                    f"{item.get('name')}({_pct(item.get('change_pct'))},{item.get('market')})"
-                    for item in rows
-                )
+            label += " " + (
+                _pct(quote.get("change_pct"))
+                if quote.get("status") == "available"
+                else "行情待补"
             )
-    return "；".join(parts) if parts else "相关行业/概念未进入现有 Top/Bottom 榜单"
+        if row.get("report_action"):
+            label += f"，{row.get('report_action')}"
+        parts.append(label)
+    if len(rows) > limit:
+        parts.append(f"另 {len(rows) - limit} 只")
+    return "；".join(parts) if parts else "暂无关注标的"
+
+
+def _render_headline(item: Mapping[str, Any]) -> str:
+    title = _escape_link_text(item.get("title") or "未命名资讯")
+    url = str(item.get("url") or "").strip()
+    source = str(item.get("source") or "").strip()
+    headline = f"[{title}]({url})" if url else title
+    return headline + (f"（{source}）" if source else "")
+
+
+def _render_compact_board_view(theme: Mapping[str, Any]) -> str:
+    evidence = theme.get("board_evidence") or {}
+    rows = list(evidence.get("leaders") or []) + list(evidence.get("laggards") or [])
+    if not rows:
+        return "暂未进入行业/概念强弱榜，仅能确认关注标的层面的反馈。"
+    names = "、".join(
+        f"{item.get('name')} {_pct(item.get('change_pct'))}" for item in rows[:2]
+    )
+    return f"{names}，与上午方向{_board_alignment_label(theme.get('board_alignment'))}。"
+
+
+def _display_time(value: Any) -> str:
+    parsed = _parse_datetime(value)
+    if parsed is None:
+        return "时间待核验"
+    return _as_shanghai(parsed).strftime("%Y年%m月%d日 %H:%M")
 
 
 def _quote_to_dict(
@@ -1209,14 +1223,6 @@ def _board_alignment_label(value: Any) -> str:
 
 def _escape_link_text(value: str) -> str:
     return str(value).replace("[", "［").replace("]", "］")
-
-
-def _report_path_label(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return "无文件"
-    parts = Path(text).parts
-    return "/".join(parts[-3:])
 
 
 def _atomic_write(path: Path, content: str) -> None:

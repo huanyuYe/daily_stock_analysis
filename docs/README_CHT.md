@@ -62,6 +62,8 @@
 
 > 專案預設內建 AkShare、Baostock、YFinance 等免費行情源，可零配置執行；免費源受上游限流、介面變動和網路波動影響，穩定性不保證。長期定時、批量分析或更穩定行情建議配置 TickFlow、Tushare、Longbridge 等 token 型數據源，適用市場、Actions 映射和 fallback 規則見 [數據源配置](./full-guide.md#数据源配置)。
 
+> 設定 `AGGR_STOCK_BASE_URL` 後，A 股、港股和美股個股會優先讀取 Aggr 已儲存的多來源行情。衝突、陳舊、過期或不可用的快照不會被當作即時價格。可透過 `AGGR_STOCK_LEGACY_FALLBACK` 控制是否回退至原有資料來源。
+
 ## 🚀 快速開始
 
 ### 方式一：[GitHub Actions（推薦）](https://www.bilibili.com/video/BV11FEb66EXG/)
