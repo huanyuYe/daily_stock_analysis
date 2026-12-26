@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""Push a cached A-share report through the official QQ group Bot API."""
+"""Deliver scheduled stock reports through the selected channel."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import http.client
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 try:
     from scripts.qqbot_passive_report import (
@@ -18,14 +26,20 @@ try:
         DEFAULT_RETENTION_DAYS,
         build_qq_summary,
         find_latest_report,
+        parse_stock_digests,
     )
+    from scripts.telegram_stock_history import StockPushHistory
+    from scripts.telegram_stock_message import render_stock_messages
 except ModuleNotFoundError:
     from qqbot_passive_report import (
         DEFAULT_MAX_CHARS,
         DEFAULT_RETENTION_DAYS,
         build_qq_summary,
         find_latest_report,
+        parse_stock_digests,
     )
+    from telegram_stock_history import StockPushHistory
+    from telegram_stock_message import render_stock_messages
 
 
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
@@ -115,7 +129,180 @@ def send_group_message(
     )
 
 
+def _telegram_target() -> tuple[str, str, dict[str, str]]:
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat.isascii() or not chat.isdigit() or int(chat) <= 0:
+        raise RuntimeError("Telegram scheduled delivery requires a bot token and a numeric private chat ID")
+    params = {"chat_id": chat}
+    topic = os.getenv("TELEGRAM_MESSAGE_THREAD_ID", "").strip()
+    if topic:
+        params["message_thread_id"] = topic
+    return token, chat, params
+
+
+def _telegram_receipt(
+    token: str, chat: str, method: str, body: bytes, media_type: str
+) -> dict[str, Any]:
+    connection = http.client.HTTPSConnection("api.telegram.org", timeout=30)
+    try:
+        # A network failure after writing the request has an ambiguous outcome.
+        connection.request("POST", f"/bot{token}/{method}", body=body,
+                           headers={"Content-Type": media_type})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Telegram scheduled delivery rejected (HTTP {response.status})")
+        reply = json.loads(response.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        raise RuntimeError("Telegram scheduled delivery could not verify receipt") from None
+    finally:
+        connection.close()
+    result = reply.get("result") if isinstance(reply, dict) and reply.get("ok") is True else None
+    if not isinstance(result, dict):
+        raise RuntimeError("Telegram scheduled delivery missing message receipt")
+    message_id = result.get("message_id")
+    target = result.get("chat") or {}
+    if (not isinstance(target, dict) or str(target.get("id")) != chat
+            or target.get("type") != "private" or type(message_id) is not int or message_id <= 0):
+        raise RuntimeError("Telegram scheduled delivery returned an unexpected receipt")
+    return result
+
+
+def _push_telegram_report(content: str) -> dict[str, Any]:
+    """Deliver a non-stock message through the scheduled private chat."""
+    token, chat, params = _telegram_target()
+    if not content.strip():
+        raise ValueError("Cannot deliver an empty report")
+
+    # Telegram counts message text in UTF-16 code units. Preserve the full
+    # original report in one attachment when a message would need splitting.
+    utf16 = content.encode("utf-16-le")
+    if len(utf16) <= 4096 * 2:
+        method = "sendMessage"
+        params["text"] = content
+        params["link_preview_options"] = '{"is_disabled":true}'
+        body = urllib.parse.urlencode(params).encode()
+        media_type = "application/x-www-form-urlencoded"
+    else:
+        from urllib3.filepost import encode_multipart_formdata
+
+        method = "sendDocument"
+        params["caption"] = utf16[:1000 * 2].decode("utf-16-le", errors="ignore") + "…"
+        body, media_type = encode_multipart_formdata({
+            **params,
+            "document": ("DSA-report.md", content.encode("utf-8"), "text/markdown"),
+        })
+    result = _telegram_receipt(token, chat, method, body, media_type)
+    receipt = {"success": True, "channel": "telegram", "parts": 1, "characters": len(content),
+               "method": method, "message_ids": [str(result["message_id"])]}
+    if method == "sendDocument":
+        document = result.get("document")
+        if not isinstance(document, dict) or not document.get("file_id"):
+            raise RuntimeError("Telegram scheduled delivery missing document receipt")
+        size = document.get("file_size")
+        if size is not None:
+            if size != len(content.encode("utf-8")):
+                raise RuntimeError("Telegram scheduled delivery returned an unexpected document size")
+            receipt["document_bytes"] = size
+    return receipt
+
+
+def _scheduled_channel() -> str:
+    channel = os.getenv("DSA_SCHEDULED_REPORT_CHANNEL", "qq").strip().lower()
+    if channel not in ("qq", "telegram", "disabled"):
+        raise RuntimeError("Unknown scheduled report channel")
+    return channel
+
+
+class TelegramStockDeliveryError(RuntimeError):
+    def __init__(self, message: str, message_ids: list[str]) -> None:
+        super().__init__(message)
+        self.message_ids = message_ids
+
+
+def telegram_stock_history(history_dir: Path, target: dict[str, str]) -> StockPushHistory:
+    destination = f"{target['chat_id']}:{target.get('message_thread_id', '')}"
+    scope = hashlib.sha256(destination.encode()).hexdigest()[:16]
+    return StockPushHistory(history_dir / f".telegram-stock-history-{scope}.sqlite3")
+
+
+def stock_delivery_key(report_path: Path, content: str) -> str:
+    identity = f"{report_path.stat().st_mtime_ns}\0{content}"
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def _push_telegram_stock_report(
+    report_path: Path, *, market: str, history_dir: Path, report_label: str | None
+) -> dict[str, Any]:
+    token, chat, target = _telegram_target()
+    content = report_path.read_text(encoding="utf-8")
+    digests = parse_stock_digests(content)
+    key = stock_delivery_key(report_path, content)
+    history = telegram_stock_history(history_dir, target)
+    reasons = history.detail_reasons(market, digests, delivery_key=key)
+    messages = render_stock_messages(
+        digests, reasons, report_name=report_path.name, report_label=report_label
+    )
+    message_ids: list[str] = []
+    try:
+        for message in messages:
+            if message_ids:
+                time.sleep(1.05)
+            body = urllib.parse.urlencode({
+                **target, "text": message, "parse_mode": "HTML",
+                "link_preview_options": '{"is_disabled":true}',
+            }).encode()
+            receipt = _telegram_receipt(
+                token, chat, "sendMessage", body, "application/x-www-form-urlencoded"
+            )
+            message_ids.append(str(receipt["message_id"]))
+    except RuntimeError as exc:
+        raise TelegramStockDeliveryError(str(exc), message_ids) from exc
+    try:
+        history.record_delivery(market, key, digests)
+    except Exception:
+        raise TelegramStockDeliveryError(
+            "Telegram accepted the stock report but the push history could not be saved", message_ids
+        ) from None
+    return {
+        "success": True, "channel": "telegram", "method": "sendMessage",
+        "parts": len(messages), "characters": sum(map(len, messages)), "message_ids": message_ids,
+        "summary_count": len(digests), "detail_count": len(reasons),
+    }
+
+
+def build_scheduled_report(report_path: Path, *, qq_heading: str = "", channel: str | None = None) -> str:
+    if (channel or _scheduled_channel()) == "qq":
+        return qq_heading + build_qq_summary(report_path, max_chars=DEFAULT_MAX_CHARS)
+    return report_path.read_bytes().decode("utf-8")
+
+
+def push_scheduled_stock_report(
+    report_path: Path,
+    *,
+    market: str,
+    history_dir: Path,
+    report_label: str | None = None,
+    qq_heading: str = "",
+    pusher: Callable[[str], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    channel = _scheduled_channel()
+    if channel == "telegram" and pusher is None:
+        return _push_telegram_stock_report(
+            report_path, market=market, history_dir=history_dir, report_label=report_label
+        )
+    return (pusher or push_content)(
+        build_scheduled_report(report_path, qq_heading=qq_heading, channel=channel)
+    )
+
+
 def push_content(content: str) -> dict[str, Any]:
+    channel = _scheduled_channel()
+    if channel == "disabled":
+        return {"success": False, "status": "skipped", "reason": "delivery_disabled",
+                "channel": "disabled", "parts": 0, "characters": len(content), "message_ids": []}
+    if channel == "telegram":
+        return _push_telegram_report(content)
     app_id = os.environ["QQ_APP_ID"].strip()
     client_secret = os.environ["QQ_CLIENT_SECRET"].strip()
     group_openid = os.environ["QQBOT_GROUP_OPENID"].strip()
@@ -147,7 +334,7 @@ def build_latest_report(reports_dir: Path) -> str:
     )
     if latest is None:
         raise RuntimeError("no report from the last 7 days is available")
-    return build_qq_summary(latest, max_chars=DEFAULT_MAX_CHARS)
+    return build_scheduled_report(latest, channel=_scheduled_channel())
 
 
 def parse_args() -> argparse.Namespace:
@@ -169,9 +356,15 @@ def main() -> int:
             "QQBot 主动推送权限测试\n"
             "权限验证成功；系统将在 10 分钟后推送最新 A 股分析报告。"
         )
+        delivery = push_content(content)
     else:
-        content = build_latest_report(args.reports_dir)
-    print(json.dumps(push_content(content), ensure_ascii=False))
+        latest = find_latest_report(args.reports_dir, retention_days=DEFAULT_RETENTION_DAYS)
+        if latest is None:
+            raise RuntimeError("no report from the last 7 days is available")
+        delivery = push_scheduled_stock_report(
+            latest, market="cn", history_dir=args.reports_dir, report_label="A 股"
+        )
+    print(json.dumps(delivery, ensure_ascii=False))
     return 0
 
 

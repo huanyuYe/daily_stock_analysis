@@ -219,10 +219,7 @@ class MarketQQScheduleTest(unittest.TestCase):
                 )
                 return subprocess.CompletedProcess(command, 0, "", "")
 
-            with patch(
-                "scripts.run_market_and_push_qq.build_qq_summary",
-                return_value="summary",
-            ):
+            with patch.dict(os.environ, {"DSA_SCHEDULED_REPORT_CHANNEL": "qq"}):
                 result = run_and_push(
                     profile,
                     project_root=project_root,

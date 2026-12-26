@@ -14,6 +14,7 @@ from scripts.qqbot_passive_report import (
     QQ_MESSAGE_CHARS,
     build_qq_summary,
     cleanup_reports,
+    extract_report_stock_codes,
     find_latest_report,
     handle_report_request,
 )
@@ -120,6 +121,23 @@ class QQBotPassiveReportTest(unittest.TestCase):
             len(summary),
             MAX_QQ_PASSIVE_REPLIES * QQ_MESSAGE_CHARS,
         )
+
+    def test_blank_trend_preserves_adjacent_summary_rows(self):
+        content = self._full_report(count=2).replace("评分 41 | 震荡", "评分 41 | ")
+        report = self.reports_dir / "report_20260723.md"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                report.write_bytes(content.replace("\n", newline).encode("utf-8"))
+                self.assertEqual(extract_report_stock_codes(report), ["600001", "600002"])
+                summary = build_qq_summary(report, max_chars=12000)
+                self.assertIn("## ⚪ 测试股票2 (600002) [2/2]", summary)
+
+    def test_blank_trend_still_requires_the_next_stocks_detail(self):
+        content = self._full_report(count=2).replace("评分 41 | 震荡", "评分 41 | ")
+        content = content.replace("## ⚪ 测试股票2 (600002)", "## 无效标题")
+        report = self._write_report("report_20260723.md", 0, content)
+        with self.assertRaisesRegex(ValueError, "600002"):
+            extract_report_stock_codes(report)
 
     def test_summary_treats_hold_as_neutral_instead_of_sell(self):
         content = self._full_report(count=2).replace(

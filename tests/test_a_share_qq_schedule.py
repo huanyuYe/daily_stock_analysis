@@ -89,16 +89,14 @@ def test_run_and_push_archives_fresh_report_before_delivery() -> None:
                         "市场状态：A股 · 盘后",
                         "## 📊 分析结果摘要",
                         "⚪ **测试(600000)**: 观望 | 评分 50 | 震荡",
+                        "## ⚪ 测试 (600000)",
                     ]
                 ),
                 encoding="utf-8",
             )
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        with patch(
-            "scripts.run_a_share_and_push_qq.build_latest_report",
-            return_value="summary",
-        ):
+        with patch.dict(os.environ, {"DSA_SCHEDULED_REPORT_CHANNEL": "qq"}):
             result = run_and_push(
                 reports_dir,
                 analysis_service="daily-stock-analysis.service",
@@ -112,3 +110,4 @@ def test_run_and_push_archives_fresh_report_before_delivery() -> None:
         assert Path(result["archive"]["report"]).is_file()
         assert result["within_target_duration"] is True
         assert len(pushed) == 1
+        assert "600000" in pushed[0]

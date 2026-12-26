@@ -1138,6 +1138,12 @@ FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/your_hook_token
 4. 设置 `TELEGRAM_BOT_TOKEN` 和 `TELEGRAM_CHAT_ID`
 5. (可选) 如需发送到 Topic，设置 `TELEGRAM_MESSAGE_THREAD_ID` (从 Topic 链接末尾获取)
 
+**定时报告**可通过投递服务的环境变量 `DSA_SCHEDULED_REPORT_CHANNEL` 选择渠道。默认值为 `qq`，`disabled` 仅生成和归档，`telegram` 发送到已与机器人建立对话的数字私聊 ID。将渠道、Bot Token 和 Chat ID 配置在投递服务的环境文件中，避免分析子进程重复推送。
+
+A 股、港股和美股个股报告先发送全部标的的等宽摘要表，星号标出附有详情的标的。卡片按结论、指标、数据限制和新闻分段，均线、关键价位、行情、动态和业绩分别换行。长消息按表格行和完整卡片分条。服务器保留完整报告。跨市场主题报告单独投递，超过消息长度限制时附完整 Markdown 文件。
+
+每只股票与同市场、同一接收者及话题最近三次成功推送中的记录逐一比较。评分相对任一次变化达到 10%、动作或趋势变化、出现买入、加仓、减仓、卖出、回避或预警，均会展开详情。稳定观望或持有只显示摘要。历史不足三次、评分或动作无法判定时保留详情。所有分条的私聊回执均确认成功后，系统才在报告目录的 `.telegram-stock-history-*.sqlite3` 中记录本轮。排查部分发送失败时，先核对已送达的消息再决定是否补发。
+
 ### 邮件
 
 1. 开启邮箱的 SMTP 服务
