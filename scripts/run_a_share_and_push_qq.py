@@ -18,13 +18,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 try:
-    from scripts.qqbot_active_report import build_latest_report, push_content
+    from scripts.qqbot_active_report import push_scheduled_stock_report
     from scripts.qqbot_passive_report import (
         DEFAULT_RETENTION_DAYS,
         find_latest_report,
     )
 except ModuleNotFoundError:
-    from qqbot_active_report import build_latest_report, push_content
+    from qqbot_active_report import push_scheduled_stock_report
     from qqbot_passive_report import (
         DEFAULT_RETENTION_DAYS,
         find_latest_report,
@@ -39,6 +39,7 @@ _A_SHARE_PHASE_PATTERNS = (
     (re.compile(r"市场状态：\s*A股\s*·\s*(?:盘中|午间休市|临近收盘)"), "intraday"),
     (re.compile(r"市场状态：\s*A股\s*·\s*盘后"), "postmarket"),
 )
+_A_SHARE_PHASE_LABELS = {"premarket": "盘前", "intraday": "盘中", "postmarket": "盘后"}
 
 
 def detect_a_share_report_phase(report_text: str) -> str | None:
@@ -92,7 +93,7 @@ def run_and_push(
     timeout_seconds: int,
     target_duration_seconds: int = DEFAULT_TARGET_DURATION_SECONDS,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-    pusher: Callable[[str], dict[str, object]] = push_content,
+    pusher: Callable[[str], dict[str, object]] | None = None,
 ) -> dict[str, object]:
     run_started = time.monotonic()
     previous = find_latest_report(
@@ -139,7 +140,14 @@ def run_and_push(
         latest,
         previous_market_review_mtime_ns=previous_review_mtimes.get(review_name, 0),
     )
-    delivery = pusher(build_latest_report(reports_dir))
+    phase_label = _A_SHARE_PHASE_LABELS.get(archive["phase"] or "")
+    delivery = push_scheduled_stock_report(
+        latest,
+        market="cn",
+        history_dir=reports_dir,
+        report_label=f"A 股 · {phase_label}" if phase_label else "A 股",
+        pusher=pusher,
+    )
     total_duration_seconds = time.monotonic() - run_started
     target_seconds = max(1, int(target_duration_seconds))
     return {

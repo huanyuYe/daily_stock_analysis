@@ -983,6 +983,12 @@ For a full illustrated troubleshooting guide, see [docs/bot/feishu-bot-config.md
 4. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
 5. (Optional) To send to Topic, set `TELEGRAM_MESSAGE_THREAD_ID` (get from Topic link)
 
+**Scheduled reports** use `DSA_SCHEDULED_REPORT_CHANNEL` in the delivery service environment. The default is `qq`. Select `disabled` for archive-only runs or `telegram` to send to a numeric private chat ID that has already contacted the bot. Set the channel, bot token and chat ID on the delivery service to avoid duplicate notifications from analysis workers.
+
+Mainland China, Hong Kong and US stock reports begin with an aligned table of all selected stocks. An asterisk marks each stock with a detail card. Cards separate the conclusion, indicators, data limitations and news with blank lines. Moving averages, price levels, quotes, updates and earnings appear on their own lines. Messages split at table row or card boundaries. The full report stays on the server. Cross-market theme reports use a separate delivery path with a Markdown attachment for long reports.
+
+Each symbol is compared with its three previous confirmed pushes in the same market, chat and topic. A relative score change of at least 10% from any of them, an action or trend change, or a buy, add, reduce, sell, avoid or alert signal includes a card. Stable watch and hold signals appear in the summary alone. Fewer than three previous deliveries or an unknown action or score also trigger a card. History is stored in `.telegram-stock-history-*.sqlite3` in the reports directory after every part has a verified private-chat receipt. Check which messages arrived before retrying a partial delivery.
+
 ### Email
 
 1. Enable SMTP service for your email

@@ -23,20 +23,16 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.core.trading_calendar import infer_market_phase
 
 try:
-    from scripts.qqbot_active_report import push_content
+    from scripts.qqbot_active_report import TelegramStockDeliveryError, push_scheduled_stock_report
     from scripts.qqbot_passive_report import (
-        DEFAULT_MAX_CHARS,
         DEFAULT_RETENTION_DAYS,
-        build_qq_summary,
         extract_report_stock_codes,
         find_latest_report,
     )
 except ModuleNotFoundError:
-    from qqbot_active_report import push_content
+    from qqbot_active_report import TelegramStockDeliveryError, push_scheduled_stock_report
     from qqbot_passive_report import (
-        DEFAULT_MAX_CHARS,
         DEFAULT_RETENTION_DAYS,
-        build_qq_summary,
         extract_report_stock_codes,
         find_latest_report,
     )
@@ -219,7 +215,7 @@ def run_and_push(
     watchlist_loader: Callable[[], list[str]] | None = None,
     market_phase_loader: Callable[[str], object] | None = None,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-    pusher: Callable[[str], dict[str, object]] = push_content,
+    pusher: Callable[[str], dict[str, object]] | None = None,
 ) -> dict[str, object]:
     """Load holdings/watchlist read-only, analyze one phase, and push fresh output."""
     run_started = time.monotonic()
@@ -348,28 +344,41 @@ def run_and_push(
             f"manifest={manifest_path}"
         )
 
-    summary = build_qq_summary(latest, max_chars=DEFAULT_MAX_CHARS)
-    content = (
-        f"# {profile.market_label} · {profile.phase_label}分析\n\n"
-        f"{summary}"
-    )
+    report_label = f"{profile.market_label} · {profile.phase_label}"
+    history_dir = reports_dir
+    if reports_dir.name == profile.phase and reports_dir.parent.name == profile.market:
+        history_dir = reports_dir.parent.parent
     try:
-        delivery = pusher(content)
+        delivery = push_scheduled_stock_report(
+            latest,
+            market=profile.market,
+            history_dir=history_dir,
+            report_label=report_label,
+            qq_heading=f"# {report_label}分析\n\n",
+            pusher=pusher,
+        )
     except Exception as exc:
+        failure = {
+            "status": "failed",
+            "failure_code": "delivery_exception",
+            "error_type": type(exc).__name__,
+        }
+        if isinstance(exc, TelegramStockDeliveryError):
+            failure.update(channel="telegram", message_ids=exc.message_ids)
         _write_run_manifest(
             latest,
             profile=profile,
             coverage=coverage,
             upstream_diagnostics=upstream_diagnostics,
             created_at=manifest_created_at,
-            delivery_status={
-                "status": "failed",
-                "failure_code": "delivery_exception",
-                "error_type": type(exc).__name__,
-            },
+            delivery_status=failure,
         )
         raise
-    if not isinstance(delivery, dict) or delivery.get("success") is not True:
+    disabled = (
+        isinstance(delivery, dict) and delivery.get("channel") == "disabled"
+        and delivery.get("status") == "skipped" and delivery.get("reason") == "delivery_disabled"
+    )
+    if not disabled and (not isinstance(delivery, dict) or delivery.get("success") is not True):
         _write_run_manifest(
             latest,
             profile=profile,
@@ -381,10 +390,17 @@ def run_and_push(
                 "failure_code": "delivery_not_confirmed",
             },
         )
-        raise RuntimeError(f"{profile.name} QQ delivery did not confirm success")
+        raise RuntimeError(f"{profile.name} delivery did not confirm success")
 
-    delivery_status: dict[str, object] = {"status": "delivered"}
-    for key in ("parts", "characters"):
+    delivery_status: dict[str, object] = {"status": "skipped" if disabled else "delivered"}
+    if disabled:
+        delivery_status["reason"] = "delivery_disabled"
+    if delivery.get("channel") in ("disabled", "telegram"):
+        delivery_status["channel"] = delivery["channel"]
+    if delivery.get("channel") == "telegram":
+        delivery_status["message_ids"] = delivery["message_ids"]
+        delivery_status["method"] = delivery.get("method")
+    for key in ("parts", "characters", "document_bytes", "summary_count", "detail_count"):
         value = delivery.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             delivery_status[key] = value

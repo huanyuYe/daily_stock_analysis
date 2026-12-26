@@ -33,11 +33,10 @@ QQ_MESSAGE_CHARS = 4000
 
 _STOCK_CODE_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,19}"
 
-_SUMMARY_RE = re.compile(
-    rf"^\s*\S*\s*\*\*(?P<name>.+?)\((?P<code>{_STOCK_CODE_PATTERN})\)\*\*:\s*"
+_SUMMARY_LINE_RE = re.compile(
+    rf"\s*\S*\s*\*\*(?P<name>.+?)\((?P<code>{_STOCK_CODE_PATTERN})\)\*\*:\s*"
     r"(?P<action>[^|]+)\|\s*(?:评分|信心)\s*(?P<score>[^|]+)\|\s*"
-    r"(?P<trend>.+?)\s*$",
-    re.MULTILINE,
+    r"(?P<trend>.*?)\s*",
 )
 _DETAIL_HEADING_RE = re.compile(
     rf"^##\s+\S*\s*(?P<name>.+?)\s+\((?P<code>{_STOCK_CODE_PATTERN})\)\s*$",
@@ -218,6 +217,7 @@ def _extract_market_quote(section: str) -> str:
     fields = []
     for label in (
         "当前价",
+        "收盘",
         "涨跌幅",
         "最高",
         "最低",
@@ -247,6 +247,8 @@ def _extract_technical(section: str) -> str:
         structure = "强势空头排列"
     elif "空头排列" in arrangement:
         structure = "空头排列"
+    elif re.search(r"多头排列\s*[:：]\s*(?:✅\s*)?是", arrangement):
+        structure = "多头排列"
     elif "多头排列" in arrangement:
         structure = "未形成完整多头排列"
     trend_match = re.search(r"趋势强度:\s*([^|；\n]+)", arrangement)
@@ -343,7 +345,10 @@ def _extract_sectors(section: str) -> str:
 
 
 def _parse_digests(content: str) -> list[StockDigest]:
-    summaries = list(_SUMMARY_RE.finditer(content))
+    summaries = [
+        match for line in content.splitlines()
+        if (match := _SUMMARY_LINE_RE.fullmatch(line))
+    ]
     if not summaries:
         raise ValueError("报告摘要中未找到任何股票代码")
 
@@ -416,6 +421,14 @@ def extract_report_stock_codes(report_path: Path) -> list[str]:
 
     content = report_path.read_text(encoding="utf-8").strip()
     return [item.code.strip().upper() for item in _parse_digests(content)]
+
+
+def parse_stock_digests(content: str) -> list[StockDigest]:
+    """Parse the structured stock summaries and their required detail sections."""
+    digests = _parse_digests(content)
+    if len({item.code for item in digests}) != len(digests):
+        raise ValueError("报告摘要包含重复标的")
+    return digests
 
 
 def _render_digests(
