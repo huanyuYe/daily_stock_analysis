@@ -11,8 +11,7 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
-from src.services.research_market import valid_code
-from src.services.research_selection import BUCKETS
+from src.services.research_candidates import BUCKETS, valid_code
 
 
 MARKETS = {"cn": "A 股", "hk": "港股", "us": "美股"}

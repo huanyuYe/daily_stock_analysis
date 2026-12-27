@@ -1,0 +1,66 @@
+[
+  {
+    "name": "codex-reset.com 转引",
+    "kind": "codex_reset",
+    "url": "https://codex-reset.com/api/timeline",
+    "user_agent": "daily-stock-analysis (+https://github.com/huanyuYe/daily_stock_analysis)",
+    "author": "thsottiaux",
+    "tags": ["美国模型", "运营动态"]
+  },
+  {
+    "name": "OpenAI 社区公告",
+    "kind": "announcement",
+    "url": "https://community.openai.com/c/announcements/6.rss",
+    "tags": ["美国模型", "运营动态"]
+  },
+  {
+    "name": "ChatGPT 与 Codex 更新",
+    "kind": "changelog",
+    "url": "https://learn.chatgpt.com/docs/changelog/rss.xml",
+    "origin": "developers.openai.com",
+    "max_bytes": 6291456,
+    "tags": ["美国模型", "运营动态"]
+  },
+  {
+    "name": "Sam Altman 个人博客",
+    "kind": "author",
+    "url": "https://blog.samaltman.com/posts.atom",
+    "tags": ["美国模型", "运营动态"]
+  },
+  {
+    "name": "Boris Cherny 个人博客",
+    "kind": "author",
+    "url": "https://borischerny.com/feed.xml",
+    "tags": ["美国模型", "运营动态"]
+  },
+  {
+    "name": "Jack Clark · Import AI",
+    "kind": "author",
+    "url": "https://importai.substack.com/feed",
+    "tags": ["美国模型", "AI前沿"]
+  },
+  {
+    "name": "OpenAI 服务状态",
+    "kind": "status",
+    "url": "https://status.openai.com/history.atom",
+    "tags": ["美国模型", "运营动态"]
+  },
+  {
+    "name": "Claude 服务状态",
+    "kind": "status",
+    "url": "https://status.claude.com/history.atom",
+    "tags": ["美国模型", "运营动态"]
+  },
+  {
+    "name": "DeepSeek 服务状态",
+    "kind": "status",
+    "url": "https://status.deepseek.com/history.atom",
+    "tags": ["中国模型", "运营动态"]
+  },
+  {
+    "name": "MiniMax 服务状态",
+    "kind": "status",
+    "url": "https://status.minimaxi.com/history.atom",
+    "tags": ["中国模型", "运营动态"]
+  }
+]

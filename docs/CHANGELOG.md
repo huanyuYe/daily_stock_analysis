@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [修复] 订阅简报可分别设置来源超时，减少 OpenAI、Anthropic 和英伟达开发者博客响应较慢时的漏采
+- [改进] 订阅简报补充 Kimi、智谱、MiniMax 的官方更新和企业 AI 部署案例，按原文日期识别智谱公告并过滤 Kimi Code 和 Claude Code 的预发布标签
+- [新功能] 增加按北京时间早中晚推送的市场与 AI 订阅简报，支持自定义标签、原文和前情跳转、单次额度快讯及受限的 Codex 中文提炼
+- [改进] 抽离定时 Telegram 私聊传输、私有快照读写及候选代码规则，股票、研究和资讯任务分别记录投递状态
+- [修复] 资讯池与订阅统一校验每次 HTTP 连接的公网地址并共享 RSS/Atom 解析，移除影响并发请求的全局 DNS 替换
 - [修复] Windows 和 macOS 桌面打包按实际安装的 AkShare 版本核验日历文件路径与内容，兼容新版目录变更
 - [chore] macOS 的 PR 打包检查使用发布矩阵中的 macOS 15 Intel 构建机，正式发布仍构建 Intel 和 Apple Silicon 两个版本
 - [新功能] 研究看板支持从已发布快照生成三地收益曲线与候选摘要，按需推送到 Telegram 私聊，区分本地预览、测试和按交易日去重的正式发送

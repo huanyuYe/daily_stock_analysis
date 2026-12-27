@@ -9,21 +9,21 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.qqbot_active_report import send_telegram_photo, telegram_delivery_scope
-from scripts.sync_stock_research import published_snapshot
-from src.core.trading_calendar import get_effective_trading_date
-from src.services.research_market import write_atomic
+from src.scheduled_telegram import send_telegram_photo, telegram_delivery_scope
+from src.services.research_snapshot import published_snapshot
 from src.services.research_telegram import MARKETS, render_research_photo
+from src.utils.private_files import write_atomic
 
 
 def deliver(payload, photo, caption, directory, *, test=False, now=None):
     """Only explicit formal delivery claims a date key. Never retry an ambiguous POST."""
+    from src.core.trading_calendar import get_effective_trading_date
+
     now = now or datetime.now(timezone.utc)
     expected = {m: get_effective_trading_date(m, now).isoformat() for m in MARKETS}
     if payload["dates"] != expected or datetime.fromisoformat(payload["generated"]) > now:
@@ -65,13 +65,7 @@ def main():
     if args.preview:
         if args.preview.suffix.lower() != ".png" or args.preview.resolve() == args.snapshot.resolve():
             parser.error("Choose a separate PNG preview path")
-        args.preview.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with tempfile.NamedTemporaryFile(dir=args.preview.parent, delete=False) as file:
-            file.write(photo)
-        try:
-            os.replace(file.name, args.preview)
-        finally:
-            Path(file.name).unlink(missing_ok=True)
+        write_atomic(args.preview, photo)
         print(caption)
         return
     result = deliver(payload, photo, caption, args.snapshot.parent / "telegram", test=args.test)

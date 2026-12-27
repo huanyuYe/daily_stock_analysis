@@ -10,25 +10,18 @@ import logging
 from pathlib import Path
 
 from src.core.trading_calendar import MARKET_EXCHANGE, get_effective_trading_date, get_exchange_calendar, get_market_now
-from src.services.research_market import BENCHMARK, get_bars, universe, write_atomic
+from src.services.research_market import BENCHMARK, get_bars, universe
 from src.services.research_outcomes import action_window, evaluate_actions
 from src.services.research_rotation import replay_rotation
 from src.services.research_rules import evaluate_rules
 from src.services.research_selection import discover
 from src.services.research_signals import load_signals
+from src.services.research_snapshot import as_html
+from src.utils.private_files import write_atomic
 
 logger = logging.getLogger(__name__)
 _COLUMNS = ("market", "code", "day", "phase", "action", "score", "horizon", "status", "basis",
             "entry_day", "exit_day", "raw", "effect", "excess", "source")
-
-
-def as_html(template, payload):
-    """Single-file page. Never interpolate a name, title or provider response as HTML."""
-    data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    safe = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    if template.count("__RESEARCH_JSON__") != 1:
-        raise ValueError("Missing or duplicate data placeholder")
-    return template.replace("__RESEARCH_JSON__", safe)
 
 
 def watch_codes(configured, cache, *, offline):

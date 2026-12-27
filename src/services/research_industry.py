@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from src.utils.private_files import write_atomic
+
 
 logger = logging.getLogger(__name__)
 _FIELDS = {
@@ -125,8 +127,6 @@ def fallback_basics(day: str, cache: Path, *, offline: bool = False) -> pd.DataF
             return pd.DataFrame(columns=_COLUMNS)
     result = _combine(tables["sectors"], tables["basic"], target)
     if missing and not result.empty:
-        from src.services.research_market import write_atomic
-
         for kind in missing:
             write_atomic(files[kind], tables[kind].to_csv(index=False))
     return result

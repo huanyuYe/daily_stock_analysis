@@ -60,7 +60,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         IntelligenceService.reset_auto_fetch_state()
         self.service = IntelligenceService()
         self._dns_patcher = patch(
-            "src.services.intelligence_service.socket.getaddrinfo",
+            "src.intelligence.http.socket.getaddrinfo",
             side_effect=self._mock_getaddrinfo,
         )
         self._dns_patcher.start()
@@ -106,20 +106,20 @@ class IntelligenceServiceTestCase(unittest.TestCase):
 
     def _mock_response(self, source_url: str = "https://feeds.example.com/rss.xml"):
         response = Mock()
-        response.status_code = 200
+        response.status = 200
         response.url = source_url
         response.headers = {}
         response.raise_for_status.return_value = None
-        response.iter_content.return_value = [self._feed_fixture(source_url)]
+        response.stream.return_value = [self._feed_fixture(source_url)]
         return response
 
     def _mock_json_response(self, payload=NEWSNOW_FIXTURE, source_url: str = "https://newsnow.example.com/api/s?id=cls-hot"):
         response = Mock()
-        response.status_code = 200
+        response.status = 200
         response.url = source_url
         response.headers = {}
         response.raise_for_status.return_value = None
-        response.iter_content.return_value = [json.dumps(payload).encode("utf-8")]
+        response.stream.return_value = [json.dumps(payload).encode("utf-8")]
         return response
 
     def _mock_response_with_redirects(self, source_url: str = "https://feeds.example.com/rss.xml", next_url: str = "https://feeds.example.com/rss.xml"):
@@ -127,18 +127,18 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         response.url = source_url
         response.raise_for_status.return_value = None
         response.headers = {"Location": next_url}
-        response.status_code = 302
+        response.status = 302
         return response
 
     def _mock_http_error_response(self, source_url: str):
         response = Mock()
-        response.status_code = 403
+        response.status = 403
         response.url = source_url
         response.headers = {}
         response.raise_for_status.side_effect = requests.HTTPError(
             f"403 Client Error: Forbidden for url: {source_url}"
         )
-        response.iter_content.return_value = []
+        response.stream.return_value = []
         return response
 
     def test_create_fetch_and_deduplicate_rss_source(self) -> None:
@@ -146,7 +146,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
             "name": "market-feed", "url": "https://feeds.example.com/rss.xml",
             "source_type": "rss", "scope_type": "market", "market": "cn",
         })
-        with patch("src.services.intelligence_service.requests.get", return_value=self._mock_response()):
+        with patch("src.intelligence.http._get", return_value=self._mock_response()):
             first = self.service.fetch_source(source["id"])
             second = self.service.fetch_source(source["id"])
         self.assertEqual(first["fetched_count"], 2)
@@ -163,7 +163,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
             "name": "secret-feed", "url": secret_url, "scope_type": "market",
         })
 
-        with patch("src.services.intelligence_service.requests.get", return_value=self._mock_http_error_response(secret_url)):
+        with patch("src.intelligence.http._get", return_value=self._mock_http_error_response(secret_url)):
             with self.assertRaises(IntelligenceServiceError) as ctx:
                 self.service.fetch_source(source["id"])
 
@@ -186,7 +186,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
             "market": "cn",
         })
 
-        with patch("src.services.intelligence_service.requests.get", return_value=self._mock_http_error_response(secret_url)):
+        with patch("src.intelligence.http._get", return_value=self._mock_http_error_response(secret_url)):
             with self.assertRaises(IntelligenceServiceError) as ctx:
                 self.service.fetch_source(source["id"])
 
@@ -215,16 +215,12 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         bad = self.service.create_source({"name": "bad-feed", "url": "https://bad.example.com/rss.xml", "scope_type": "market"})
 
         def fake_get(url, **kwargs):
-            self.assertNotIn("trust_env", kwargs)
-            self.assertEqual(kwargs.get("proxies"), {"http": None, "https": None})
+            self.assertEqual(kwargs["address"], "93.184.216.34")
             if "bad" in url:
                 raise RuntimeError("network token=secret should not leak")
             return self._mock_response()
-        # This case verifies batch fail-open behavior and request isolation. URL/DNS
-        # validation has dedicated coverage below; keeping it out of this test also
-        # avoids coupling the aggregation contract to process-global DNS patching.
-        with patch.object(self.service, "_validate_url"), patch(
-            "src.services.intelligence_service.requests.get",
+        with patch(
+            "src.intelligence.http._get",
             side_effect=fake_get,
         ):
             result = self.service.fetch_enabled_sources()
@@ -267,7 +263,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
                 "market": "cn",
             })
 
-        with patch("src.services.intelligence_service.requests.get", side_effect=lambda *_args, **_kwargs: self._mock_response()):
+        with patch("src.intelligence.http._get", side_effect=lambda *_args, **_kwargs: self._mock_response()):
             result = self.service.fetch_enabled_sources()
 
         self.assertEqual(result["source_count"], 150)
@@ -283,13 +279,13 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         })
 
         response = Mock()
-        response.status_code = 200
+        response.status = 200
         response.url = "https://feeds.example.com/rss.xml"
         response.headers = {}
         response.raise_for_status.return_value = None
-        response.iter_content.return_value = [NO_URL_LINK_FIXTURE]
+        response.stream.return_value = [NO_URL_LINK_FIXTURE]
 
-        with patch("src.services.intelligence_service.requests.get", return_value=response):
+        with patch("src.intelligence.http._get", return_value=response):
             result = self.service.fetch_source(source["id"])
 
         self.assertEqual(result["fetched_count"], 1)
@@ -304,13 +300,13 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         })
 
         response = Mock()
-        response.status_code = 200
+        response.status = 200
         response.url = "https://feeds.example.com/rss.xml"
         response.headers = {}
         response.raise_for_status.return_value = None
-        response.iter_content.return_value = [BAD_ITEM_LINK_FIXTURE]
+        response.stream.return_value = [BAD_ITEM_LINK_FIXTURE]
 
-        with patch("src.services.intelligence_service.requests.get", return_value=response):
+        with patch("src.intelligence.http._get", return_value=response):
             result = self.service.fetch_source(source["id"])
 
         self.assertEqual(result["fetched_count"], 1)
@@ -334,7 +330,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
             "market": "cn",
         })
 
-        with patch("src.services.intelligence_service.requests.get", return_value=self._mock_json_response()):
+        with patch("src.intelligence.http._get", return_value=self._mock_json_response()):
             result = self.service.fetch_source(source["id"])
 
         self.assertEqual(result["fetched_count"], 2)
@@ -366,7 +362,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
     def test_refresh_auto_sources_skips_when_disabled(self) -> None:
         self.service.config.news_intel_auto_fetch_enabled = False
 
-        with patch("src.services.intelligence_service.requests.get") as mock_get:
+        with patch("src.intelligence.http._get") as mock_get:
             result = self.service.refresh_auto_sources(force=True)
 
         self.assertTrue(result["skipped"])
@@ -377,7 +373,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         self.service.config.news_intel_auto_fetch_enabled = True
         explicit_config = replace(self.service.config, news_intel_auto_fetch_enabled=False)
 
-        with patch("src.services.intelligence_service.requests.get") as mock_get:
+        with patch("src.intelligence.http._get") as mock_get:
             service = IntelligenceService(config=explicit_config)
             result = service.refresh_auto_sources(force=True)
 
@@ -393,7 +389,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
                 return self._mock_json_response(source_url=url)
             return self._mock_response(source_url=url)
 
-        with patch("src.services.intelligence_service.requests.get", side_effect=fake_get):
+        with patch("src.intelligence.http._get", side_effect=fake_get):
             result = self.service.refresh_auto_sources(force=True)
 
         self.assertTrue(result["ok"])
@@ -414,7 +410,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
                 return self._mock_json_response(source_url=url)
             return self._mock_response(source_url=url)
 
-        with patch("src.services.intelligence_service.requests.get", side_effect=fake_get):
+        with patch("src.intelligence.http._get", side_effect=fake_get):
             result = self.service.refresh_auto_sources(force=True)
 
         self.assertEqual(result["bootstrap"]["created_count"], 0)
@@ -431,7 +427,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         )
 
         with patch(
-            "src.services.intelligence_service.requests.get",
+            "src.intelligence.http._get",
             return_value=self._mock_response(),
         ):
             result = self.service.refresh_auto_sources(force=True)
@@ -449,9 +445,9 @@ class IntelligenceServiceTestCase(unittest.TestCase):
                 return self._mock_json_response(source_url=url)
             return self._mock_response(source_url=url)
 
-        with patch("src.services.intelligence_service.requests.get", side_effect=fake_get):
+        with patch("src.intelligence.http._get", side_effect=fake_get):
             first = self.service.refresh_auto_sources(force=True)
-        with patch("src.services.intelligence_service.requests.get") as mock_get:
+        with patch("src.intelligence.http._get") as mock_get:
             second = self.service.refresh_auto_sources()
 
         self.assertTrue(first["ok"])
@@ -540,7 +536,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
             "market": "cn",
         })
         response = self._mock_response(source_url="https://feeds.example.com/shared.xml")
-        with patch("src.services.intelligence_service.requests.get", return_value=response):
+        with patch("src.intelligence.http._get", return_value=response):
             market_result = self.service.fetch_source(market["id"])
             symbol_result = self.service.fetch_source(symbol["id"])
 
@@ -559,7 +555,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
             "scope_type": "market",
         })
 
-        with patch("src.services.intelligence_service.requests.get", side_effect=[
+        with patch("src.intelligence.http._get", side_effect=[
             self._mock_response_with_redirects(source_url="https://feeds.example.com/rss.xml", next_url="http://localhost/evil.xml"),
             self._mock_response(source_url="http://localhost/evil.xml"),
         ]):
@@ -573,7 +569,7 @@ class IntelligenceServiceTestCase(unittest.TestCase):
             "scope_type": "market",
         })
 
-        with patch("src.services.intelligence_service.requests.get", side_effect=[
+        with patch("src.intelligence.http._get", side_effect=[
             self._mock_response_with_redirects(source_url="https://feeds.example.com/rss.xml", next_url="/next.xml"),
             self._mock_response(source_url="https://feeds.example.com/next.xml"),
         ]):
@@ -590,13 +586,13 @@ class IntelligenceServiceTestCase(unittest.TestCase):
         })
 
         large_response = Mock()
-        large_response.status_code = 200
+        large_response.status = 200
         large_response.url = "https://feeds.example.com/rss.xml"
         large_response.headers = {}
         large_response.raise_for_status.return_value = None
-        large_response.iter_content.return_value = [b"x" * (2 * 1024 * 1024 + 1)]
+        large_response.stream.return_value = [b"x" * (2 * 1024 * 1024 + 1)]
 
-        with patch("src.services.intelligence_service.requests.get", return_value=large_response):
+        with patch("src.intelligence.http._get", return_value=large_response):
             with self.assertRaises(IntelligenceServiceError):
                 self.service.fetch_source(source["id"])
 

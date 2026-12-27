@@ -61,7 +61,7 @@ def fake_telegram(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(active.http.client, "HTTPSConnection", TelegramConnection)
+    monkeypatch.setattr("http.client.HTTPSConnection", TelegramConnection)
     return requests, failures
 
 

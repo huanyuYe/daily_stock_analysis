@@ -9,9 +9,8 @@ import math
 import numpy as np
 
 from src.core.trading_calendar import MARKET_EXCHANGE, get_exchange_calendar
-from src.services.research_market import stable_key
+from src.services.research_candidates import BUCKETS, stable_key
 
-BUCKETS = ("同业对照", "低相关", "基金观察", "跨行业探索")
 # Each market gets one research slot per bucket. A vacant slot stays vacant.
 _MIN_TURNOVER = {"cn": 10_000_000, "hk": 5_000_000, "us": 5_000_000}
 

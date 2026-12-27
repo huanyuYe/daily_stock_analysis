@@ -1,0 +1,19 @@
+[Unit]
+Description=DSA private intelligence %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@DSA_ROOT@
+EnvironmentFile=@DSA_CONFIG@/scheduled-delivery.env
+EnvironmentFile=-@DSA_CONFIG@/intelligence.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HOME=%h
+ExecStart=@DSA_ROOT@/venv/bin/python scripts/run_intelligence.py --send --edition %i --analyze
+TimeoutStartSec=5min
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+UMask=0077

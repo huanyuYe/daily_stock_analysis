@@ -1,0 +1,11 @@
+[Unit]
+Description=DSA confirmed quota announcement monitor
+
+[Timer]
+OnCalendar=*-*-* *:07,22,37,52:00 Asia/Shanghai
+Unit=daily-stock-analysis-intelligence@flash.service
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

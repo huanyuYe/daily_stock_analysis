@@ -1,26 +1,18 @@
 """Pull a private report over an existing verified SSH connection."""
 
 import argparse
-import json
-import os
 from pathlib import Path
 import re
 import subprocess
-import tempfile
+import sys
 import webbrowser
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-def published_snapshot(data: bytes) -> dict:
-    """Read the embedded data without executing the dashboard's JavaScript."""
-    if not data.startswith(b"<!doctype html>") or not data.rstrip().endswith(b"</html>"):
-        raise ValueError("Incomplete or unexpected remote report")
-    body, close, _ = data.partition(b'<script id="payload" type="application/json">')[2].partition(b"</script>")
-    if not close:
-        raise ValueError("Missing dashboard payload")
-    payload = json.loads(body)
-    if not isinstance(payload, dict) or not payload.get("generated") or not payload.get("assets"):
-        raise ValueError("Missing dashboard payload")
-    return payload
+from src.services.research_snapshot import published_snapshot
+from src.utils.private_files import write_atomic
 
 
 def sync(host: str, remote_file: str, output: Path) -> None:
@@ -36,16 +28,7 @@ def sync(host: str, remote_file: str, output: Path) -> None:
         capture_output=True, check=True, timeout=90,
     ).stdout
     payload = published_snapshot(data)
-    output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, name = tempfile.mkstemp(dir=output.parent, prefix=".research-")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(name, output)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    write_atomic(output, data)
     print(payload["generated"], output)
 
 
@@ -53,7 +36,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True)
     parser.add_argument("--remote-file", required=True)
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1] / "reports/research/index.html")
+    parser.add_argument("--output", type=Path, default=ROOT / "reports/research/index.html")
     parser.add_argument("--open", action="store_true")
     args = parser.parse_args()
     sync(args.host, args.remote_file, args.output)
