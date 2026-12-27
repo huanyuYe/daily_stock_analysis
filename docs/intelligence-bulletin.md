@@ -17,6 +17,8 @@
 - `config/intelligence_social.json` 配置厂商更新、服务状态、公开博客和运营活动。增加微博或 X 时，使用获准订阅的 HTTPS RSS/Atom 地址。示例为 `{"name":"厂商动态","kind":"weibo","author":"数字UID","url":"https://example.org/feed.xml","tags":["中国模型","运营动态"]}`。只接受链接中 UID 一致的微博原帖。X 用 `"kind":"x"`，作者为不含 @ 的账号名，链接必须带该用户的状态 ID。没有订阅地址的账号不会被监控。
 - 个人配置请复制这三个文件到权限受限的目录，在服务环境文件中设置 `DSA_INTELLIGENCE_CONFIG_DIR` 指向副本。下一次采集自动读取变更，无需改代码。不要向仓库写入订阅凭据或个人名单。命令行 `--config` 可覆盖该目录。
 
+`intelligence_sources.json` 中可为单个来源设置 `timeout_seconds`，取值为 1 到 20 的整数，默认 8 秒。OpenAI 新闻使用 20 秒，Anthropic 新闻和英伟达开发者博客使用 18 秒。各源超时单独报告，错误设置只影响该来源。社交快讯和原有资讯池继续使用各自的超时设置。
+
 ### 如何判断厂商更新
 
 简报优先读取 [Kimi 研究](https://www.kimi.com/blog/)、[智谱产品更新](https://docs.bigmodel.cn/cn/update/new-releases)和 [MiniMax 研究](https://www.minimax.cn/blog)。智谱文档的 RSS 更新时间可能晚于事件，因此使用公告标题与原文锚点一致的日期，将同一天同一链接下的条目合并。Kimi 保留日期精度，MiniMax 按每篇文章的时间转为北京时间。Kimi Code 和 Claude Code 只收录对应 GitHub 仓库中带三段式版本号的发布标签，排除 canary、alpha 和 rc 等预发布版本。

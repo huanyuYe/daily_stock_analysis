@@ -9,6 +9,8 @@ from urllib.parse import urljoin, urlsplit
 
 import urllib3
 
+DEFAULT_FEED_TIMEOUT_SECONDS = 8
+
 
 class FeedError(ValueError):
     """Safe to report without revealing query parameters, headers or response bodies."""
@@ -61,7 +63,7 @@ def _get(url: str, *, address: str, timeout: float, headers: dict):
                         timeout=timeout, retries=False, redirect=False, preload_content=False)
 
 
-def fetch_bytes(url: str, *, timeout: float = 8, headers: dict | None = None,
+def fetch_bytes(url: str, *, timeout: float = DEFAULT_FEED_TIMEOUT_SECONDS, headers: dict | None = None,
                 max_bytes: int = 2 * 1024 * 1024, redirects: int = 5) -> bytes:
     """No automatic retries, netrc, environment proxies or cross-origin header forwarding."""
     default = {"User-Agent": "daily-stock-analysis-intel/1.0", "Accept": "*/*", "Connection": "close"}

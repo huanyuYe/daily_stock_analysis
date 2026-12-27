@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from lxml import etree, html
 
 from src.intelligence.feeds import canonical_url, clean, iter_feed
-from src.intelligence.http import FeedError, fetch_bytes
+from src.intelligence.http import DEFAULT_FEED_TIMEOUT_SECONDS, FeedError, fetch_bytes
 from src.intelligence.models import Article, BEIJING, SourceResult
 
 
@@ -133,12 +133,15 @@ def _records(kind: str, url: str, content: bytes, prefer_updated: bool) -> Itera
 
 
 def _read(name: str, url: str, tags: tuple[str, ...], *, kind: str = "feed", primary: bool = False,
-          hosts: tuple[str, ...] = (), prefer_updated: bool = False, max_bytes: int = 2 * 1024 * 1024) -> SourceResult:
+          hosts: tuple[str, ...] = (), prefer_updated: bool = False, max_bytes: int = 2 * 1024 * 1024,
+          timeout_seconds: int = DEFAULT_FEED_TIMEOUT_SECONDS) -> SourceResult:
     items = {}
     try:
         if not url.startswith("https://"):
             raise FeedError("HTTPS source required")
-        content = fetch_bytes(url, max_bytes=max_bytes)
+        if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 20:
+            raise FeedError("invalid source timeout")
+        content = fetch_bytes(url, max_bytes=max_bytes, timeout=timeout_seconds)
         for title, summary, link, raw_date in _records(kind, url, content, prefer_updated):
             if not all(isinstance(x, str) for x in (title, summary, link, raw_date)):
                 continue
@@ -190,7 +193,8 @@ def _source(spec: dict) -> SourceResult:
     hosts = tuple(spec.get("hosts") or [urlsplit(url).hostname])
     kind = spec.get("kind", "feed")
     result = _read(spec["name"], url, tuple(spec["tags"]), kind="feed" if kind == "github_release" else kind,
-                   hosts=hosts, primary=spec.get("primary", False))
+                   hosts=hosts, primary=spec.get("primary", False),
+                   timeout_seconds=spec.get("timeout_seconds", DEFAULT_FEED_TIMEOUT_SECONDS))
     return _releases(result, spec) if not result.error and kind == "github_release" else result
 
 

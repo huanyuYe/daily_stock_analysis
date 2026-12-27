@@ -11,6 +11,8 @@ The bulletin monitors public evidence for personal research. Jobs start daily at
 - `config/intelligence_social.json` lists announcements, incident feeds, public authors and operator activity. Add an authorized HTTPS RSS/Atom feed such as `{"name":"Vendor","kind":"weibo","author":"numeric UID","url":"https://example.org/feed.xml","tags":["中国模型","运营动态"]}`. The original Weibo URL must match the UID. For X use kind `x` and an account handle without @. Only matching status URLs qualify. Unconfigured accounts are outside coverage.
 - For private changes, copy all three files into a protected directory, set `DSA_INTELLIGENCE_CONFIG_DIR` in the job environment, or use `--config`. The next run reads the changes. Keep secrets and private subscriptions outside Git.
 
+In `intelligence_sources.json`, each source accepts an integer `timeout_seconds` from 1 to 20, defaulting to 8. OpenAI news uses 20 seconds. Anthropic news and the NVIDIA developer blog use 18 seconds. A timeout or invalid value affects only that source. Social alerts and the existing news database keep their own limits.
+
 ### Interpreting vendor updates
 
 The bulletin reads [Kimi research](https://www.kimi.com/blog/), [Zhipu releases](https://docs.bigmodel.cn/cn/update/new-releases) and [MiniMax research](https://www.minimax.cn/blog). A Zhipu feed edit can postdate the announcement. The reader requires matching dates in the heading and link fragment and combines sections under the same dated link. Kimi retains day precision. MiniMax timestamps are converted to Beijing time. The Kimi Code and Claude Code feeds accept three-part release versions from their respective GitHub repositories and exclude prerelease tags such as canary, alpha and rc.

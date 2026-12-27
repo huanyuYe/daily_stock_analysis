@@ -200,8 +200,9 @@ def test_catalog_domain_failures_are_isolated_and_redacted(monkeypatch, tmp_path
     path = tmp_path / "catalog.json"
     path.write_text(json.dumps(catalog))
 
-    def response(url, *, max_bytes):
+    def response(url, *, max_bytes, timeout):
         assert max_bytes == 2 * 1024 * 1024
+        assert timeout == 8
         if url.endswith("down"):
             raise FeedError("HTTP 429")
         if url.endswith("bad"):
@@ -217,3 +218,22 @@ def test_catalog_domain_failures_are_isolated_and_redacted(monkeypatch, tmp_path
     path.write_text(json.dumps(catalog * 2))
     with pytest.raises(ValueError, match="Duplicate"):
         sources.collect(path)
+
+
+def test_catalog_bounds_individual_timeouts_and_keeps_social_defaults(monkeypatch, tmp_path):
+    catalog = [dict(name=str(i), tags=["AI前沿"], url=f"https://example.net/{i}", timeout_seconds=v)
+               for i, v in enumerate([20, 21, 0, True, "8", None])]
+    path = tmp_path / "sources.json"
+    path.write_text(json.dumps(catalog))
+    calls = []
+
+    def fetch(url, *, timeout, max_bytes):
+        calls.append((url, timeout))
+        raise FeedError("feed timed out")
+
+    monkeypatch.setattr(sources, "fetch_bytes", fetch)
+    first, *invalid = sources.collect(path)
+    assert first.error == "feed timed out"
+    assert all(item.error == "invalid source timeout" for item in invalid)
+    sources.fetch_feed("social", "https://example.net/social", ("运营动态",))
+    assert calls == [("https://example.net/0", 20), ("https://example.net/social", 8)]
