@@ -8,10 +8,17 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
+
+import pandas as pd
+import pytest
 
 from src.services.cross_market_theme_service import (
     CrossMarketThemeService,
+    _close_validation,
+    _quote_metrics,
+    _quote_to_dict,
     _render_close,
     _render_morning,
     load_theme_catalog,
@@ -159,6 +166,137 @@ def test_bundled_catalog_covers_tencent_and_three_added_a_share_targets():
     targets = {code for theme in themes for code in theme.target_symbols}
 
     assert {"HK00700", "002409", "688300", "688368"}.issubset(targets)
+
+
+def test_chip_industries_keep_distinct_proxies_and_market_share_classes():
+    root = Path(__file__).resolve().parents[1]
+    catalog = {t.theme_id: t for t in load_theme_catalog(root / "config/cross_market_themes.json")}
+    assert {"HK00981", "688981", "688347", "HK01347"} <= set(catalog["foundry"].target_symbols)
+    assert {"300308", "HK03308"} <= set(catalog["optical_network"].target_symbols)
+    assert {"688047", "688256"} <= set(catalog["compute_chips"].target_symbols)
+    assert "002916" in catalog["electronic_interconnect"].target_symbols
+    assert "300604" in catalog["semiconductor_materials"].target_symbols
+    assert {"688008", "688825"} <= set(catalog["memory_storage"].target_symbols)
+    assert all(len(set(theme.us_proxies)) >= 3 and theme.official_symbols for theme in catalog.values())
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_report_summary_missing_trend_does_not_consume_the_next_stock(newline):
+    report = newline.join([
+        "⚪ **甲(600000)**: 观望 | 评分 50 | ",
+        "⚪ **乙(HK00700)**: 持有 | 信心 56 | 震荡",
+    ])
+    parsed = parse_report_decisions(report)
+    assert parsed["600000"]["trend"] == ""
+    assert parsed["HK00700"]["score"] == 56
+
+
+def test_daily_close_uses_only_completed_consecutive_sessions_without_lookahead():
+    now = datetime(2026, 12, 25, 9, 25, tzinfo=SHANGHAI)
+    service = CrossMarketThemeService(project_root=Path(__file__).resolve().parents[1], config=_config())
+    frame = pd.DataFrame({
+        "date": pd.to_datetime(["2026-12-23", "2026-12-24", "2026-12-28"]),
+        "close": [100, 105, 200],
+    })
+    with patch("data_provider.base.DataFetcherManager") as factory:
+        manager = factory.return_value
+        manager.get_daily_data.return_value = (frame, "Example")
+        row = service._load_quotes(["MU"], now=now, max_age_hours=30)["MU"]
+        assert manager.get_daily_data.call_args.kwargs["end_date"] == "2026-12-24"
+        manager.get_realtime_quote.assert_not_called()
+    assert row["source"] == "Example" and row["session_date"] == "2026-12-24"
+    assert row["price"] == 105 and row["change_pct"] == pytest.approx(5)
+    assert row["provider_timestamp"] is None and row["timestamp_verified"] is False
+    assert _quote_metrics([row], 1)["purpose_fresh_count"] == 1
+
+
+@pytest.mark.parametrize("dates", [
+    ["2026-12-22", "2026-12-24"],
+    ["2026-12-23", "2026-12-24", "2026-12-24"],
+    ["2026-12-22", "2026-12-23"],
+])
+def test_incomplete_daily_series_falls_back_to_verified_same_session_snapshot(dates):
+    now = datetime(2026, 12, 25, 9, 25, tzinfo=SHANGHAI)
+    service = CrossMarketThemeService(project_root=Path(__file__).resolve().parents[1], config=_config())
+    frame = pd.DataFrame({"date": dates, "close": [100] * len(dates), "pct_chg": [0] * len(dates)})
+    with patch("data_provider.base.DataFetcherManager") as factory:
+        manager = factory.return_value
+        manager.get_daily_data.return_value = (frame, "Example")
+        # NYSE early close, December 24 at 13:00 ET.
+        manager.get_realtime_quote.return_value = {
+            "price": 101, "source": "backup", "change_pct": 1,
+            "provider_timestamp": "2026-12-24T18:00:00Z",
+        }
+        row = service._load_quotes(["MU"], now=now, max_age_hours=30)["MU"]
+    assert row["status"] == "available" and row["source"] == "backup"
+    assert row["timestamp_verified"] and row["daily_error"] == "missing_or_duplicate_session"
+
+
+def test_rejected_quality_cannot_inflate_coverage_or_leak_provider_exceptions():
+    from data_provider.base import DataFetchError
+
+    now = datetime(2026, 12, 25, 9, 25, tzinfo=SHANGHAI)
+    service = CrossMarketThemeService(project_root=Path(__file__).resolve().parents[1], config=_config())
+    frame = pd.DataFrame({"date": ["2026-12-23", "2026-12-24"], "close": [100, 99]})
+    frame.attrs["quality_status"] = "conflict"
+    with patch("data_provider.base.DataFetcherManager") as factory:
+        manager = factory.return_value
+        manager.get_daily_data.side_effect = [(frame, "AggrFetcher"), DataFetchError("private-url")]
+        manager.get_realtime_quote.return_value = {
+            "price": 99, "source": "backup", "change_pct": -1, "quality_status": "conflict",
+            "provider_timestamp": "2026-12-24T18:00:00Z",
+        }
+        rows = service._load_quotes(["MU", "WDC"], now=now, max_age_hours=30)
+    assert rows["MU"]["daily_error"] == "rejected_daily_quality"
+    assert rows["WDC"]["daily_error"] == "DataFetchError"
+    assert "private-url" not in json.dumps(rows)
+    assert _quote_metrics(list(rows.values()), 2)["coverage_ratio"] == 0
+
+
+@pytest.mark.parametrize("timestamp", [
+    None, "2026-12-24T17:59:00Z", "2026-12-23T21:00:00Z", "2026-12-25T01:26:00Z"
+])
+def test_unverified_or_wrong_session_price_does_not_inflate_coverage(timestamp):
+    now = datetime(2026, 12, 25, 9, 25, tzinfo=SHANGHAI)
+    quote = {"price": 100, "change_pct": 4, "provider_timestamp": timestamp}
+    row = _quote_to_dict("MU", quote, now, 30)
+    assert row["fresh_for_report_purpose"] is False
+    assert _quote_metrics([row], 1)["coverage_ratio"] == 0
+
+
+def test_hk_holiday_and_a_share_intraday_never_use_a_previous_close():
+    provider = Mock()
+    service = CrossMarketThemeService(
+        project_root=Path(__file__).resolve().parents[1], config=_config(), quote_loader=provider,
+    )
+    now = datetime(2026, 12, 25, 14, 35, tzinfo=SHANGHAI)
+    rows = service._load_quotes(["HK00700", "600000"], now=now, max_age_hours=8)
+    assert all(row["reason"] == "no_completed_session" for row in rows.values())
+    provider.assert_not_called()
+    assert _close_validation("unavailable", {"coverage_ratio": 1, "average_change_pct": 2}) == "unavailable"
+
+
+def test_latest_us_postmarket_report_survives_long_weekend_only_for_same_session(tmp_path):
+    now = datetime(2026, 12, 28, 9, 25, tzinfo=SHANGHAI)
+    latest = datetime(2026, 12, 25, 5, 30, tzinfo=SHANGHAI)
+    path = tmp_path / "themes.json"
+    _catalog(path)
+    service = CrossMarketThemeService(
+        project_root=tmp_path, config=_config(), catalog_path=path,
+        quote_loader=lambda code: {
+            "price": 100, "change_pct": 1, "provider_timestamp": "2026-12-24T18:00:00Z",
+        },
+        intelligence_service=_FakeIntelligence(), regulatory_service=_FakeRegulatory(),
+        now_provider=lambda: now,
+    )
+    report = _write_report(tmp_path / "reports", "us", "postmarket", "report", latest)
+    result = service.generate("morning", ["HK00700"])
+    assert not result["skipped"]
+    snapshot = json.loads(Path(result["snapshot"]).read_text())
+    assert snapshot["themes"][0]["proxy_metrics"]["purpose_fresh_count"] == 3
+    wrong_day = latest.replace(day=24)
+    os.utime(report, (wrong_day.timestamp(), wrong_day.timestamp()))
+    assert service.generate("morning", ["HK00700"])["reason"] == "fresh_us_postmarket_report_required"
 
 
 def test_report_summary_parser_preserves_action_and_trend():

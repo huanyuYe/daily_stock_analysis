@@ -63,6 +63,7 @@ def test_futu_sdk_is_collected_and_probed_in_desktop_backends() -> None:
     assert "src/brokers/futu/**" in filters
     assert "scripts/build-backend-macos.sh" in filters
     assert "scripts/build-backend.ps1" in filters
+    assert "scripts/check_akshare_calendar.py" in filters
 
     for job_name in (
         "desktop-futu-package-windows",
@@ -75,8 +76,8 @@ def test_futu_sdk_is_collected_and_probed_in_desktop_backends() -> None:
 
     assert '"${PYTHON_BIN}" -c "import futu"' in macos_script
     assert 'cmd+=("--collect-all" "futu")' in macos_script
-    assert "for module in src.services.screening.pipeline futu orjson" in macos_script
+    assert "for module in src.services.screening.pipeline futu orjson akshare.data; do" in macos_script
 
     assert 'Test-PythonCode -Python $pythonBin -Code "import futu"' in windows_script
     assert "'--collect-all', 'futu'" in windows_script
-    assert "@('src.services.screening.pipeline', 'futu', 'orjson')" in windows_script
+    assert "@('src.services.screening.pipeline', 'futu', 'orjson', 'akshare.data')" in windows_script

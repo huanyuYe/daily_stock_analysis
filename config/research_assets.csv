@@ -1,0 +1,106 @@
+market,code,name,sector,kind
+cn,600036,招商银行,金融,stock
+cn,600276,恒瑞医药,医疗,stock
+cn,600519,贵州茅台,消费,stock
+cn,600900,长江电力,公用事业,stock
+cn,601088,中国神华,能源,stock
+cn,510300,沪深300ETF华泰柏瑞,宽基,etf
+cn,510050,上证50ETF华夏,宽基,etf
+cn,510500,中证500ETF南方,宽基,etf
+cn,159915,创业板ETF易方达,宽基,etf
+cn,512480,半导体ETF国联安,半导体,etf
+cn,512880,证券ETF国泰,金融,etf
+cn,512010,医药ETF易方达,医疗,etf
+cn,159928,消费ETF汇添富,消费,etf
+cn,518880,黄金ETF华安,黄金,etf
+cn,511010,国债ETF国泰,债券,etf
+cn,511360,短融ETF海富通,债券,etf
+cn,161005,富国天惠成长混合(LOF)A,主动混合,fund
+cn,161017,富国中证500指数增强(LOF)A,宽基,fund
+cn,161724,招商中证煤炭等权指数(LOF)A,能源,fund
+cn,161725,招商中证白酒指数(LOF)A,消费,fund
+hk,HK00002,中电控股,公用事业,stock
+hk,HK00003,香港中华煤气,公用事业,stock
+hk,HK00005,汇丰控股,金融,stock
+hk,HK00016,新鸿基地产,房地产,stock
+hk,HK00066,港铁公司,交通运输,stock
+hk,HK00388,香港交易所,金融,stock
+hk,HK00700,腾讯控股,互联网,stock
+hk,HK00728,中国电信,通信,stock
+hk,HK00883,中国海洋石油,能源,stock
+hk,HK00941,中国移动,通信,stock
+hk,HK00981,中芯国际,半导体,stock
+hk,HK01093,石药集团,医疗,stock
+hk,HK01211,比亚迪股份,汽车,stock
+hk,HK01299,友邦保险,金融,stock
+hk,HK01810,小米集团-W,电子制造,stock
+hk,HK02318,中国平安,金融,stock
+hk,HK02331,李宁,消费,stock
+hk,HK02382,舜宇光学科技,电子制造,stock
+hk,HK03690,美团-W,互联网,stock
+hk,HK06862,海底捞,消费,stock
+hk,HK09618,京东集团-SW,互联网,stock
+hk,HK09988,阿里巴巴-W,互联网,stock
+hk,HK02800,盈富基金,宽基,etf
+hk,HK02828,恒生中国企业,宽基,etf
+hk,HK03033,南方恒生科技,科技,etf
+hk,HK03110,GX恒生股息,红利,etf
+hk,HK02840,SPDR金,黄金,etf
+hk,HK02819,ABF港债指数,债券,etf
+us,LITE,Lumentum Holdings,通信,stock
+us,COHR,Coherent,通信,stock
+us,CIEN,Ciena,通信,stock
+us,MU,Micron Technology,半导体,stock
+us,WDC,Western Digital,电子制造,stock
+us,SNDK,Sandisk,半导体,stock
+us,AMAT,Applied Materials,半导体,stock
+us,LRCX,Lam Research,半导体,stock
+us,KLAC,KLA,半导体,stock
+us,NBIS,Nebius Group,软件,stock
+us,GOOGL,Alphabet Class A,互联网,stock
+us,ORCL,Oracle,软件,stock
+us,NVDA,NVIDIA,半导体,stock
+us,AMD,Advanced Micro Devices,半导体,stock
+us,AVGO,Broadcom,半导体,stock
+us,TSM,Taiwan Semiconductor Manufacturing,半导体,stock
+us,UMC,United Microelectronics,半导体,stock
+us,GFS,GlobalFoundries,半导体,stock
+us,TTMI,TTM Technologies,电子制造,stock
+us,FLEX,Flex,电子制造,stock
+us,JBL,Jabil,电子制造,stock
+us,JPM,JPMorgan Chase,金融,stock
+us,BAC,Bank of America,金融,stock
+us,V,Visa,金融,stock
+us,MA,Mastercard,金融,stock
+us,XOM,ExxonMobil,能源,stock
+us,CVX,Chevron,能源,stock
+us,CAT,Caterpillar,工业,stock
+us,HON,Honeywell International,工业,stock
+us,UNP,Union Pacific,交通运输,stock
+us,GE,GE Aerospace,工业,stock
+us,NEE,NextEra Energy,公用事业,stock
+us,SO,Southern Company,公用事业,stock
+us,DUK,Duke Energy,公用事业,stock
+us,WMT,Walmart,消费,stock
+us,COST,Costco Wholesale,消费,stock
+us,KO,Coca-Cola,消费,stock
+us,PG,Procter & Gamble,消费,stock
+us,MCD,McDonald's,消费,stock
+us,JNJ,Johnson & Johnson,医疗,stock
+us,UNH,UnitedHealth Group,医疗,stock
+us,LLY,Eli Lilly and Company,医疗,stock
+us,SPY,State Street SPDR S&P 500 ETF Trust,宽基,etf
+us,QQQ,Invesco QQQ Trust,宽基,etf
+us,SMH,VanEck Semiconductor ETF,半导体,etf
+us,XLE,State Street Energy Select Sector SPDR ETF,能源,etf
+us,XLI,State Street Industrial Select Sector SPDR ETF,工业,etf
+us,XLF,State Street Financial Select Sector SPDR ETF,金融,etf
+us,XLV,State Street Health Care Select Sector SPDR ETF,医疗,etf
+us,XLU,State Street Utilities Select Sector SPDR ETF,公用事业,etf
+us,XLP,State Street Consumer Staples Select Sector SPDR ETF,消费,etf
+us,GLD,SPDR Gold Shares,黄金,etf
+us,SGOV,iShares 0-3 Month Treasury Bond ETF,债券,etf
+us,TLT,iShares 20+ Year Treasury Bond ETF,债券,etf
+us,ADX,Adams Diversified Equity Fund,宽基,fund
+us,PEO,Adams Natural Resources Fund,能源,fund
+us,USA,Liberty All-Star Equity Fund,宽基,fund

@@ -13,7 +13,8 @@ get_latest_data 测试
 import os
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import MagicMock
 
 import pandas as pd
 
@@ -58,6 +59,43 @@ class GetLatestDataTestCase(unittest.TestCase):
         """无数据时返回空列表"""
         result = self.db.get_latest_data("999999", days=2)
         self.assertEqual(result, [])
+
+    def test_us_early_close_keeps_partial_bars_out_of_resume_and_agent_context(self):
+        from src.core.pipeline import StockAnalysisPipeline
+        from src.services.history_loader import reset_frozen_target_date, set_frozen_target_date
+
+        pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+        pipeline.db = self.db
+        pipeline.fetcher_manager = MagicMock()
+        fetch = pipeline.fetcher_manager.get_daily_data
+        frame = pd.DataFrame({
+            "date": pd.to_datetime(["2026-12-22", "2026-12-23", "2026-12-24", None]),
+            "close": [98, 100, 999, 1000], "volume": [100, 200, 10, 10],
+        })
+        fetch.return_value = frame, "fixture"
+        # NYSE closes at 13:00 ET on Christmas Eve. The source ignores end_date.
+        before = datetime(2026, 12, 24, 17, 59, tzinfo=timezone.utc)
+        cutoff = pipeline._resolve_resume_target_date("AAPL", current_time=before)
+        self.assertEqual(cutoff, date(2026, 12, 23))
+        self.assertEqual(pipeline.fetch_and_save_stock_data("AAPL", current_time=before), (True, None))
+        fetch.assert_called_once_with("AAPL", days=30, end_date="2026-12-23")
+        self.assertFalse(self.db.has_today_data("AAPL", date(2026, 12, 24)))
+        token = set_frozen_target_date(cutoff)
+        try:
+            pipeline._ensure_agent_history("AAPL")
+            fetch.assert_called_with("AAPL", days=240, end_date="2026-12-23")
+            self.assertFalse(self.db.has_today_data("AAPL", date(2026, 12, 24)))
+        finally:
+            reset_frozen_target_date(token)
+
+        frame.loc[2, "close"] = 102
+        after = datetime(2026, 12, 24, 18, 0, tzinfo=timezone.utc)
+        self.assertEqual(pipeline.fetch_and_save_stock_data("AAPL", current_time=after), (True, None))
+        fetch.assert_called_with("AAPL", days=30, end_date="2026-12-24")
+        self.assertEqual(self.db.get_analysis_context("AAPL")["today"]["close"], 102)
+        frozen = self.db.get_analysis_context("AAPL", target_date=cutoff)
+        self.assertEqual((frozen["today"]["close"], frozen["yesterday"]["close"]), (100, 98))
+        self.assertIsNone(self.db.get_analysis_context("AAPL", target_date=date(2026, 12, 21)))
 
     def test_get_latest_data_returns_correct_count(self) -> None:
         """返回正确数量的数据"""

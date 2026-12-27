@@ -443,9 +443,12 @@ get_chip_distribution_tool = ToolDefinition(
 
 def _handle_get_analysis_context(stock_code: str) -> dict:
     """Get stored analysis context from database."""
+    from src.services.history_loader import get_frozen_target_date
+
     check_tool_execution()
     db = _get_db()
-    context = db.get_analysis_context(stock_code)
+    target = get_frozen_target_date()
+    context = db.get_analysis_context(stock_code, target_date=target) if target else db.get_analysis_context(stock_code)
     check_tool_execution()
 
     if context is None:

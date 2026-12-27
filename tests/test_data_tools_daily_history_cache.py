@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
-from src.agent.tools.data_tools import _handle_get_daily_history
+from src.agent.tools.data_tools import _handle_get_analysis_context, _handle_get_daily_history
 from src.services.history_loader import reset_frozen_target_date, set_frozen_target_date
 
 
@@ -153,7 +153,7 @@ class DailyHistoryCacheToolTest(unittest.TestCase):
              patch("src.services.history_loader._get_fetcher_manager", return_value=manager):
             result = self._run_with_frozen_date(target, "600519", days=60)
 
-        manager.get_daily_data.assert_called_once_with("600519", days=60)
+        manager.get_daily_data.assert_called_once_with("600519", days=60, end_date=target.isoformat())
         db.save_daily_data.assert_called_once_with(df, "600519", "Fetcher")
         self.assertFalse(result["cache_hit"])
         self.assertEqual(result["source"], "Fetcher")
@@ -191,7 +191,7 @@ class DailyHistoryCacheToolTest(unittest.TestCase):
              patch("src.services.history_loader._get_fetcher_manager", return_value=manager):
             result = self._run_with_frozen_date(target, "600519", days=60)
 
-        manager.get_daily_data.assert_called_once_with("600519", days=60)
+        manager.get_daily_data.assert_called_once_with("600519", days=60, end_date=target.isoformat())
         self.assertFalse(result["cache_hit"])
         self.assertEqual(result["source"], "Fetcher")
 
@@ -220,10 +220,32 @@ class DailyHistoryCacheToolTest(unittest.TestCase):
              patch("src.services.history_loader._get_fetcher_manager", return_value=manager):
             result = self._run_with_frozen_date(target, "600519", days=999)
 
-        manager.get_daily_data.assert_called_once_with("600519", days=365)
+        manager.get_daily_data.assert_called_once_with("600519", days=365, end_date=target.isoformat())
         self.assertEqual(result["requested_days"], 999)
         self.assertEqual(result["effective_days"], 365)
         self.assertIn("warning", result)
+
+    def test_frozen_date_bounds_tool_persistence_and_context_query(self):
+        target = date(2026, 12, 23)
+        db = MagicMock()
+        db.get_data_range.return_value = []
+        db.get_analysis_context.return_value = {"date": target.isoformat()}
+        df = pd.DataFrame({"date": [target, target + timedelta(days=1)], "close": [100, 200]})
+        manager = SimpleNamespace(get_daily_data=MagicMock(return_value=(df, "Fetcher")))
+        with patch("src.storage.get_db", return_value=db), \
+             patch("src.agent.tools.data_tools._get_db", return_value=db), \
+             patch("src.services.history_loader._get_fetcher_manager", return_value=manager):
+            token = set_frozen_target_date(target)
+            try:
+                result = _handle_get_daily_history("AAPL")
+                _handle_get_analysis_context("AAPL")
+                db.get_analysis_context.assert_called_once_with("AAPL", target_date=target)
+            finally:
+                reset_frozen_target_date(token)
+            _handle_get_analysis_context("AAPL")
+            db.get_analysis_context.assert_called_with("AAPL")
+        self.assertEqual([bar["close"] for bar in result["data"]], [100])
+        self.assertEqual(db.save_daily_data.call_args.args[0].close.tolist(), [100])
 
 
 if __name__ == "__main__":

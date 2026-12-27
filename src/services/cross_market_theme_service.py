@@ -9,13 +9,18 @@ import math
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from src.config import Config, get_config
-from src.core.trading_calendar import get_market_for_stock
+from src.core.trading_calendar import (
+    MarketPhase,
+    build_market_phase_context,
+    get_market_for_stock,
+    resolve_historical_daily_bar_date,
+)
 from src.services.run_diagnostics import sanitize_diagnostic_text
 
 logger = logging.getLogger(__name__)
@@ -23,7 +28,7 @@ logger = logging.getLogger(__name__)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _SUMMARY_LINE_RE = re.compile(
     r"\*\*(?P<name>.+?)\((?P<code>[^)]+)\)\*\*:\s*"
-    r"(?P<action>[^|]+)\|\s*评分\s*(?P<score>\d+)\s*\|\s*(?P<trend>[^\n]+)"
+    r"(?P<action>[^|]+)\|\s*(?:评分|信心)\s*(?P<score>\d+)\s*\|\s*(?P<trend>.*)$"
 )
 _ALLOWED_PHASES = {"morning", "close"}
 
@@ -100,7 +105,10 @@ def parse_report_decisions(text: str) -> dict[str, dict[str, Any]]:
     """Extract only the rendered summary contract from an aggregate report."""
 
     result: dict[str, dict[str, Any]] = {}
-    for match in _SUMMARY_LINE_RE.finditer(text or ""):
+    for line in (text or "").splitlines():
+        match = _SUMMARY_LINE_RE.search(line)
+        if match is None:
+            continue
         code = match.group("code").strip().upper()
         result[code] = {
             "code": code,
@@ -219,7 +227,11 @@ class CrossMarketThemeService:
         watchlist: list[str],
         active_themes: list[tuple[ThemeSpec, list[str]]],
     ) -> dict[str, Any]:
-        us_max_age = 72.0 if now.weekday() == 0 else 18.0
+        us_context = build_market_phase_context(market="us", current_time=now)
+        # A holiday can extend the weekend beyond 72 hours. An older US report
+        # remains eligible only if it covers the most recent completed session.
+        closed_days = (us_context.session_date - us_context.effective_daily_bar_date).days
+        us_max_age = max(72.0 if now.weekday() == 0 else 18.0, 18.0 + 24 * closed_days)
         source_reports = {
             "us_postmarket": self._load_report("us", "postmarket", now, us_max_age),
             "us_market_review": self._load_report(
@@ -246,7 +258,7 @@ class CrossMarketThemeService:
         proxy_codes = _stable_unique(
             code for theme, _targets in active_themes for code in theme.us_proxies
         )
-        quotes = self._load_quotes(proxy_codes, max_age_hours=72.0 if now.weekday() == 0 else 30.0)
+        quotes = self._load_quotes(proxy_codes, now=now, max_age_hours=max(us_max_age, 30.0))
 
         official_codes = _stable_unique(
             [
@@ -334,7 +346,7 @@ class CrossMarketThemeService:
             logger.warning("Cross-market morning snapshot is unreadable: %s", exc)
             return self._skipped("close", now, "morning_snapshot_unreadable")
         morning_as_of = _parse_datetime(morning.get("as_of"))
-        if morning_as_of is None or _as_shanghai(morning_as_of).date() != now.date():
+        if morning_as_of is None or morning_as_of > now or _as_shanghai(morning_as_of).date() != now.date():
             return self._skipped("close", now, "same_day_morning_snapshot_required")
 
         source_reports = {
@@ -361,7 +373,7 @@ class CrossMarketThemeService:
         target_codes = _stable_unique(
             code for _theme, targets in active_themes for code in targets
         )
-        quotes = self._load_quotes(target_codes, max_age_hours=8.0)
+        quotes = self._load_quotes(target_codes, now=now, max_age_hours=8.0)
         news_window = float(
             getattr(self.config, "cross_market_theme_news_window_hours", 36)
         )
@@ -448,9 +460,13 @@ class CrossMarketThemeService:
             return {"status": "missing", "market": market, "phase": phase}
         path = candidates[0]
         modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-        age_hours = max(0.0, (now.astimezone(timezone.utc) - modified).total_seconds() / 3600)
+        age_hours = (now.astimezone(timezone.utc) - modified).total_seconds() / 3600
+        valid = 0 <= age_hours <= max_age_hours
+        if valid and phase == "postmarket":
+            session = _completed_session(market, now)
+            valid = session is not None and _completed_session(market, modified) == session
         result = {
-            "status": "available" if age_hours <= max_age_hours else "stale",
+            "status": "available" if valid else "stale",
             "market": market,
             "phase": phase,
             "kind": prefix,
@@ -497,19 +513,12 @@ class CrossMarketThemeService:
         self,
         codes: Sequence[str],
         *,
+        now: datetime,
         max_age_hours: float,
     ) -> dict[str, dict[str, Any]]:
-        loader = self._quote_loader
-        if loader is None:
-            from data_provider.base import DataFetcherManager
+        from data_provider.base import DataFetchError, DataFetcherManager
 
-            manager = DataFetcherManager()
-
-            def load_quote(code: str) -> Any:
-                return manager.get_realtime_quote(code, log_final_failure=False)
-
-            loader = load_quote
-            self._quote_loader = loader
+        manager = DataFetcherManager() if self._quote_loader is None else None
         spacing = max(
             0.0,
             float(
@@ -522,17 +531,37 @@ class CrossMarketThemeService:
         )
         rows: dict[str, dict[str, Any]] = {}
         for index, code in enumerate(codes):
+            market = get_market_for_stock(code)
+            session = _completed_session(market, now)
+            if session is None:
+                rows[code] = {"code": code, "status": "unavailable", "reason": "no_completed_session"}
+                continue
             if index and spacing:
                 self._sleep(spacing)
+            daily_error = None
+            if manager is not None:
+                try:
+                    rows[code] = _daily_quote(manager, code, market, session)
+                    continue
+                except DataFetchError as exc:
+                    # Provider messages may contain credential-bearing URLs.
+                    daily_error = type(exc).__name__
+                except _UnavailableClose as exc:
+                    daily_error = str(exc)
             try:
-                raw = loader(code)
-                rows[code] = _quote_to_dict(code, raw, self._now_provider(), max_age_hours)
+                raw = (
+                    manager.get_realtime_quote(code, log_final_failure=False)
+                    if manager is not None else self._quote_loader(code)
+                )
+                rows[code] = _quote_to_dict(code, raw, now, max_age_hours)
             except Exception as exc:
                 rows[code] = {
                     "code": code,
                     "status": "failed",
                     "error": sanitize_diagnostic_text(str(exc), max_length=180) or type(exc).__name__,
                 }
+            if daily_error:
+                rows[code]["daily_error"] = daily_error
         return rows
 
     def _load_news(
@@ -956,6 +985,68 @@ def _display_time(value: Any) -> str:
     return _as_shanghai(parsed).strftime("%Y年%m月%d日 %H:%M")
 
 
+def _completed_session(market: Optional[str], now: datetime) -> Optional[date]:
+    """Morning may span a US holiday. A/HK validation must cover today's close."""
+    context = build_market_phase_context(market=market, current_time=now)
+    if context.warnings:
+        return None
+    if context.phase == MarketPhase.POSTMARKET:
+        return context.session_date
+    if market == "us" and context.phase == MarketPhase.NON_TRADING:
+        return context.effective_daily_bar_date
+    return None
+
+
+class _UnavailableClose(ValueError):
+    """A safe, machine-readable reason to try a verified same-session snapshot."""
+
+
+def _daily_quote(manager: Any, code: str, market: str, session: date) -> dict[str, Any]:
+    """Use a single provider's consecutive, completed sessions for close-to-close returns."""
+    previous = resolve_historical_daily_bar_date(market, session, "premarket")
+    if previous is None:
+        raise _UnavailableClose("previous_session_unavailable")
+    data, provider = manager.get_daily_data(
+        code,
+        start_date=(previous - timedelta(days=10)).isoformat(),
+        end_date=session.isoformat(),
+        days=10,
+    )
+    if data is None or not {"date", "close"}.issubset(data.columns):
+        raise _UnavailableClose("missing_daily_columns")
+    quality = data.attrs.get("quality_status")
+    if quality not in (None, "verified", "single_source"):
+        raise _UnavailableClose("rejected_daily_quality")
+    dates = data["date"].astype(str).str[:10]
+    current = data[dates == session.isoformat()]
+    prior = data[dates == previous.isoformat()]
+    if len(current) != 1 or len(prior) != 1:
+        raise _UnavailableClose("missing_or_duplicate_session")
+    close = _safe_float(current.iloc[0]["close"])
+    last = _safe_float(prior.iloc[0]["close"])
+    if close is None or close <= 0 or last is None or last <= 0:
+        raise _UnavailableClose("invalid_daily_close")
+    change = _safe_float(current.iloc[0].get("pct_chg"))
+    if change is None:
+        change = (close / last - 1) * 100
+    return {
+        "code": code,
+        "status": "available",
+        "source": provider,
+        "price": close,
+        "change_pct": change,
+        "session_date": session.isoformat(),
+        "previous_session_date": previous.isoformat(),
+        "trade_session": "regular_close",
+        "provider_timestamp": None,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "timestamp_verified": False,
+        "fresh_for_report_purpose": True,
+        "freshness_basis": {"reference": "completed_daily_bar", "market": market},
+        "data_quality": quality,
+    }
+
+
 def _quote_to_dict(
     code: str,
     raw: Any,
@@ -971,18 +1062,28 @@ def _quote_to_dict(
     timestamp_verified = False
     age_hours: Optional[float] = None
     if provider_at is not None:
-        age_hours = max(
-            0.0,
-            (_as_shanghai(now).astimezone(timezone.utc) - provider_at.astimezone(timezone.utc)).total_seconds()
-            / 3600,
+        age_hours = (
+            _as_shanghai(now).astimezone(timezone.utc) - provider_at.astimezone(timezone.utc)
+        ).total_seconds() / 3600
+        market = get_market_for_stock(code)
+        session = _completed_session(market, now)
+        observed = build_market_phase_context(market=market, current_time=provider_at)
+        timestamp_verified = (
+            0 <= age_hours <= max_age_hours
+            and observed.phase == MarketPhase.POSTMARKET
+            and observed.session_date == session
         )
-        timestamp_verified = age_hours <= max_age_hours
     source = payload.get("source")
     source_value = getattr(source, "value", source) or "unknown"
+    usable = (
+        timestamp_verified and change is not None and price is not None and price > 0
+        and payload.get("quality_status") in (None, "verified", "single_source")
+        and not payload.get("is_expired")
+    )
     return {
         "code": code,
         "name": str(payload.get("name") or "").strip(),
-        "status": "available" if change is not None else "partial",
+        "status": "available" if usable else "partial",
         "price": price,
         "change_pct": change,
         "source": str(source_value),
@@ -1008,7 +1109,9 @@ def _quote_metrics(rows: Sequence[Mapping[str, Any]], expected_count: int) -> di
     values = [
         float(row["change_pct"])
         for row in rows
-        if row.get("status") == "available" and _safe_float(row.get("change_pct")) is not None
+        if row.get("status") == "available"
+        and row.get("fresh_for_report_purpose") is True
+        and _safe_float(row.get("change_pct")) is not None
     ]
     available = len(values)
     expected = max(1, int(expected_count))
@@ -1049,7 +1152,7 @@ def _morning_direction(metrics: Mapping[str, Any]) -> str:
 
 
 def _close_validation(direction: str, metrics: Mapping[str, Any]) -> str:
-    if float(metrics.get("coverage_ratio") or 0) < 0.6:
+    if direction == "unavailable" or float(metrics.get("coverage_ratio") or 0) < 0.6:
         return "unavailable"
     average = _safe_float(metrics.get("average_change_pct"))
     positive = float(metrics.get("positive_ratio") or 0)

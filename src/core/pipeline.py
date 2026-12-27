@@ -74,6 +74,7 @@ from src.services.daily_market_context import (
     format_daily_market_context_prompt_section,
 )
 from src.services.social_sentiment_service import SocialSentimentService
+from src.services.history_loader import fetch_daily_data_through, get_frozen_target_date
 from src.services.intelligence_service import IntelligenceService
 from src.services.market_hotspot_service import MarketHotspotService
 from src.services.stock_event_service import (
@@ -426,7 +427,7 @@ class StockAnalysisPipeline:
             # 首先获取股票名称
             stock_name = self.fetcher_manager.get_stock_name(code, allow_realtime=False)
 
-            target_date = self._resolve_resume_target_date(
+            target_date = get_frozen_target_date() or self._resolve_resume_target_date(
                 code, current_time=current_time
             )
 
@@ -439,7 +440,9 @@ class StockAnalysisPipeline:
 
             # 从数据源获取数据
             logger.info(f"{stock_name}({code}) 开始从数据源获取数据...")
-            df, source_name = self.fetcher_manager.get_daily_data(code, days=30)
+            df, source_name = fetch_daily_data_through(
+                self.fetcher_manager, code, days=30, target_date=target_date,
+            )
 
             if df is None or df.empty:
                 return False, "获取数据为空"
@@ -623,10 +626,7 @@ class StockAnalysisPipeline:
             # Step 3: 趋势分析（基于交易理念）— 在 Agent 分支之前执行，供两条路径共用
             trend_result: Optional[TrendAnalysisResult] = None
             try:
-                from src.services.history_loader import get_frozen_target_date
-                _mkt = get_market_for_stock(normalize_stock_code(code))
-                frozen = get_frozen_target_date()
-                end_date = frozen if frozen else get_market_now(_mkt).date()
+                end_date = get_frozen_target_date() or daily_market_target_date
                 start_date = end_date - timedelta(days=89)  # ~60 trading days for MA60
                 historical_bars = self.db.get_data_range(code, start_date, end_date)
                 if historical_bars:
@@ -1505,18 +1505,16 @@ class StockAnalysisPipeline:
 
     def _ensure_agent_history(self, code: str, min_days: int = 240) -> None:
         """Ensure at least *min_days* of K-line history is in DB for agent tools."""
-        from src.services.history_loader import get_frozen_target_date
-
-        target = get_frozen_target_date()
-        if target is None:
-            target = self._resolve_resume_target_date(code)
+        target = get_frozen_target_date() or self._resolve_resume_target_date(code)
         start = target - timedelta(days=int(min_days * 1.8))
         bars = self.db.get_data_range(code, start, target)
         if bars and len(bars) >= min(min_days, 200):
             logger.debug("[%s] Agent history: %d bars in DB, sufficient", code, len(bars))
             return
         try:
-            df, source = self.fetcher_manager.get_daily_data(code, days=min_days)
+            df, source = fetch_daily_data_through(
+                self.fetcher_manager, code, days=min_days, target_date=target,
+            )
             if df is not None and not df.empty:
                 self.db.save_daily_data(df, code, source)
                 logger.info("[%s] Prefetched %d rows of history for agent (source: %s)", code, len(df), source)
@@ -2091,7 +2089,8 @@ class StockAnalysisPipeline:
 
     def _get_analysis_context_with_market_fallback(self, code: str) -> Optional[Dict[str, Any]]:
         """Load analysis context, fetching JP/KR/TW daily bars when DB has no context."""
-        context = self.db.get_analysis_context(code)
+        target = get_frozen_target_date() or self._resolve_resume_target_date(code)
+        context = self.db.get_analysis_context(code, target_date=target)
         if isinstance(context, dict) and context:
             return context
 
@@ -2100,7 +2099,9 @@ class StockAnalysisPipeline:
             return context
 
         try:
-            df, source_name = self.fetcher_manager.get_daily_data(code, days=60)
+            df, source_name = fetch_daily_data_through(
+                self.fetcher_manager, code, days=60, target_date=target,
+            )
         except Exception as exc:
             logger.warning("[%s] JP/KR daily fallback fetch failed: %s", code, exc)
             return context
@@ -2111,7 +2112,7 @@ class StockAnalysisPipeline:
 
         try:
             self.db.save_daily_data(df, code, source_name)
-            refreshed = self.db.get_analysis_context(code)
+            refreshed = self.db.get_analysis_context(code, target_date=target)
             if isinstance(refreshed, dict) and refreshed:
                 return refreshed
         except Exception as exc:

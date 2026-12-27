@@ -2,7 +2,7 @@
 Description=US premarket portfolio analysis and QQ push
 
 [Timer]
-OnCalendar=Mon..Fri *-*-* 09:00:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 08:00:00 America/New_York
 AccuracySec=1min
 Unit=daily-stock-analysis-qqbot-market@us-premarket.service
 

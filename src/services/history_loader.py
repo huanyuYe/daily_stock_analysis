@@ -73,6 +73,8 @@ def _history_code_candidates(stock_code: str) -> Tuple[List[str], str]:
 
 
 def _coerce_bar_date(value: Any) -> date:
+    if value is pd.NaT:
+        return date.min
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):
@@ -89,6 +91,24 @@ def _coerce_bar_date(value: Any) -> date:
         except Exception:
             return date.min
     return date.min
+
+
+def fetch_daily_data_through(
+    manager: Any, stock_code: str, *, days: int, target_date: Optional[date],
+) -> Tuple[Optional[pd.DataFrame], str]:
+    """Bound both the provider request and the actual rows returned by it."""
+    if target_date is None:
+        # Unscheduled tool calls may explicitly want the latest in-progress bar.
+        return manager.get_daily_data(stock_code, days=days)
+    frame, source = manager.get_daily_data(stock_code, days=days, end_date=target_date.isoformat())
+    if frame is None or frame.empty:
+        return frame, source
+    if "date" not in frame.columns:
+        raise ValueError("Cannot verify daily history without session dates")
+    keep = frame["date"].map(lambda value: date.min < _coerce_bar_date(value) <= target_date)
+    if not keep.all():
+        frame = frame.loc[keep].reset_index(drop=True)
+    return frame, source
 
 
 def _bar_date(bar: Any) -> date:
@@ -137,11 +157,8 @@ def load_history_df(
     from src.storage import get_db
 
     # Resolve effective end date
-    if target_date is not None:
-        end = target_date
-    else:
-        frozen = get_frozen_target_date()
-        end = frozen if frozen else date.today()
+    target_date = target_date or get_frozen_target_date()
+    end = target_date or date.today()
 
     # Calendar-day buffer: ~1.8x trading days + margin for long holidays
     start = end - timedelta(days=int(days * 1.8) + 10)
@@ -165,7 +182,7 @@ def load_history_df(
     # --- 2. Network fallback via singleton DataFetcherManager -------------
     try:
         manager = _get_fetcher_manager()
-        df, source = manager.get_daily_data(stock_code, days=days)
+        df, source = fetch_daily_data_through(manager, stock_code, days=days, target_date=target_date)
         if df is not None and not df.empty:
             return df, source
     except Exception as e:

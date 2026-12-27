@@ -19,10 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import pandas as pd
 
-try:
-    import exchange_calendars as xcals
-except ImportError:  # pragma: no cover - optional dependency in lightweight installs.
-    xcals = None
+from src.core.trading_calendar import first_trading_date_on_or_after
 
 try:
     from zoneinfo import ZoneInfo
@@ -521,23 +518,9 @@ class TickFlowFetcher(BaseFetcher):
         except (TypeError, ValueError):
             return False
 
-        first_expected = cls._first_trading_date_on_or_after(requested_start)
-        first_returned = dates.min().to_pydatetime().replace(tzinfo=None)
+        first_expected = first_trading_date_on_or_after("cn", requested_start.date())
+        first_returned = dates.min().date()
         return first_returned > first_expected
-
-    @staticmethod
-    def _first_trading_date_on_or_after(start_date: datetime) -> datetime:
-        if xcals is not None:
-            try:
-                cal = xcals.get_calendar("XSHG")
-                session = cal.date_to_session(start_date.date(), direction="next")
-                return datetime.combine(session.date(), datetime.min.time())
-            except Exception:
-                pass
-        current = start_date
-        while current.weekday() >= 5:
-            current += timedelta(days=1)
-        return current
 
     def _daily_cache_key(self, symbol: str, start_date: str, end_date: str) -> Tuple[str, str, str, str]:
         return (symbol.upper(), start_date, end_date, self.kline_adjust)

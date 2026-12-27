@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -15,7 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.config import get_config
-from src.core.trading_calendar import get_market_for_stock
+from src.core.trading_calendar import MarketPhase, get_market_for_stock, get_market_now, infer_market_phase
 from src.services.cross_market_theme_service import (
     CrossMarketThemeService,
     merge_watchlist,
@@ -29,11 +30,30 @@ except ModuleNotFoundError:
 
 DEFAULT_TARGET_DURATION_SECONDS = 20 * 60
 BLOCKING_SKIP_REASONS = frozenset({
+    "market_calendar_unavailable",
     "fresh_us_postmarket_report_required",
     "same_day_morning_snapshot_required",
     "morning_snapshot_unreadable",
     "fresh_cn_or_hk_postmarket_report_required",
 })
+
+
+def _schedule_skip_reason(trigger: str, now: datetime) -> str | None:
+    """Only one close trigger owns the session, including HK half days."""
+    cn = infer_market_phase("cn", now)
+    hk = infer_market_phase("hk", now)
+    trading = {cn, hk} - {MarketPhase.NON_TRADING}
+    if MarketPhase.UNKNOWN in trading:
+        return "market_calendar_unavailable"
+    if not trading:
+        return "non_trading_day"
+    if trigger == "morning":
+        return "already_closed" if MarketPhase.POSTMARKET in trading else None
+    if trigger == "hk-close" and cn != MarketPhase.NON_TRADING:
+        return "cn_close_handles_validation"
+    if trigger == "close" and cn == MarketPhase.NON_TRADING:
+        return "awaiting_hk_postmarket"
+    return None if trading == {MarketPhase.POSTMARKET} else "before_market_close"
 
 
 def load_report_watchlist(
@@ -77,17 +97,33 @@ def run_and_push(
     watchlist_loader: Callable[[], tuple[list[str], dict[str, Any]]] = load_report_watchlist,
     pusher: Callable[[str], dict[str, object]] = push_content,
     push_enabled: bool = True,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Generate the evidence pack first and push only its freshly rendered report."""
 
     started = time.monotonic()
-    watchlist, watchlist_status = watchlist_loader()
-    generator = service or CrossMarketThemeService(
-        project_root=project_root,
-        reports_root=reports_root,
-        output_root=output_root,
-    )
-    generated = generator.generate(phase, watchlist)
+    now = get_market_now("cn", now)
+    trigger = phase
+    reason = _schedule_skip_reason(trigger, now)
+    if trigger == "hk-close":
+        phase = "close"
+    receipt = output_root / phase / f"delivery_{now:%Y%m%d}.json"
+    if not reason and receipt.is_file():
+        if json.loads(receipt.read_text(encoding="utf-8")).get("status") != "delivered":
+            raise RuntimeError(f"Verify prior theme delivery before retry: {receipt}")
+        reason = "already_delivered"
+    if reason:
+        watchlist, watchlist_status = [], {}
+        generated = {"success": True, "skipped": True, "phase": phase, "reason": reason}
+    else:
+        watchlist, watchlist_status = watchlist_loader()
+        generator = service or CrossMarketThemeService(
+            project_root=project_root,
+            reports_root=reports_root,
+            output_root=output_root,
+            now_provider=lambda: now,
+        )
+        generated = generator.generate(phase, watchlist)
     content = str(generated.pop("content", "") or "")
     dependency_blocked = (
         bool(generated.get("skipped"))
@@ -104,11 +140,26 @@ def run_and_push(
     if not generated.get("skipped") and push_enabled:
         if not content:
             raise RuntimeError("cross-market theme report completed without content")
+        # A crash after acceptance must not cause a duplicate on HK service restart.
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        with receipt.open("x", encoding="utf-8") as claim:
+            json.dump({"status": "sending", "trigger": trigger}, claim)
         delivery = pusher(content)
+        if delivery.get("channel") == "disabled" and delivery.get("reason") == "delivery_disabled":
+            receipt.unlink()
+        elif delivery.get("success") is not True:
+            raise RuntimeError(f"Theme delivery not confirmed: {receipt}")
+        else:
+            temporary = receipt.with_suffix(".tmp")
+            temporary.write_text(json.dumps({
+                "status": "delivered", "trigger": trigger, "message_ids": delivery.get("message_ids", []),
+            }), encoding="utf-8")
+            temporary.replace(receipt)
     total_duration = time.monotonic() - started
     target_seconds = max(1, int(target_duration_seconds))
     return {
         **generated,
+        "trigger": trigger,
         "watchlist_status": watchlist_status,
         "watchlist_count": len(watchlist),
         "delivery": delivery,
@@ -121,7 +172,7 @@ def run_and_push(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--phase", choices=("morning", "close"), required=True)
+    parser.add_argument("--phase", choices=("morning", "close", "hk-close"), required=True)
     parser.add_argument("--project-root", type=Path, default=PROJECT_ROOT)
     parser.add_argument("--reports-root", type=Path, default=PROJECT_ROOT / "reports")
     parser.add_argument(

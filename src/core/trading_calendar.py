@@ -148,6 +148,38 @@ def get_market_for_stock(code: str) -> Optional[str]:
     return None
 
 
+def get_exchange_calendar(exchange: str) -> Any:
+    """Use upstream sessions, filling only the known XSHG 2027 coverage gap."""
+    if not _XCALS_AVAILABLE:
+        raise RuntimeError("exchange-calendars is unavailable")
+    calendar = xcals.get_calendar(exchange)
+    if exchange != "XSHG" or not hasattr(calendar, "bound_max"):
+        return calendar
+    bound = calendar.bound_max()
+    if bound == pd.Timestamp("2026-12-31"):
+        from src.core.xshg_calendar import xshg_through_2027
+
+        return xshg_through_2027()
+    # The upstream default window rolls one year ahead, which can be shorter
+    # than the supported holiday history even after upgrading the dependency.
+    end = pd.Timestamp("2027-12-31")
+    if isinstance(bound, pd.Timestamp) and calendar.last_session < end <= bound:
+        return xcals.get_calendar(exchange, end=end)
+    return calendar
+
+
+def first_trading_date_on_or_after(market: str, start_date: date) -> date:
+    """First expected daily bar in a capped history request, with weekday fallback."""
+    try:
+        calendar = get_exchange_calendar(MARKET_EXCHANGE[market])
+        return calendar.date_to_session(start_date, direction="next").date()
+    except (RuntimeError, ValueError):
+        logger.debug("No %s session for %s, using weekday fallback", market, start_date)
+    while start_date.weekday() >= 5:
+        start_date += timedelta(days=1)
+    return start_date
+
+
 def is_market_open(market: str, check_date: date) -> bool:
     """
     Check if the given market is open on the given date.
@@ -167,7 +199,7 @@ def is_market_open(market: str, check_date: date) -> bool:
     if not ex:
         return True
     try:
-        cal = xcals.get_calendar(ex)
+        cal = get_exchange_calendar(ex)
         session = datetime(check_date.year, check_date.month, check_date.day)
         return cal.is_session(session)
     except Exception as e:
@@ -224,7 +256,7 @@ def get_effective_trading_date(
         return fallback_date
 
     try:
-        cal = xcals.get_calendar(ex)
+        cal = get_exchange_calendar(ex)
         local_date = market_now.date()
 
         if not cal.is_session(local_date):
@@ -274,7 +306,7 @@ def resolve_historical_daily_bar_date(
         return None
 
     try:
-        cal = xcals.get_calendar(MARKET_EXCHANGE[market])
+        cal = get_exchange_calendar(MARKET_EXCHANGE[market])
         is_session = bool(cal.is_session(target_date))
 
         if normalized_phase in {
@@ -363,7 +395,7 @@ def infer_market_phase(
     local_date = market_now.date()
 
     try:
-        cal = xcals.get_calendar(ex)
+        cal = get_exchange_calendar(ex)
         if not cal.is_session(local_date):
             return MarketPhase.NON_TRADING
 
@@ -442,7 +474,7 @@ def _session_open_close_for_today(
     if not ex or not tz_name or not _XCALS_AVAILABLE:
         return None, None
 
-    cal = xcals.get_calendar(ex)
+    cal = get_exchange_calendar(ex)
     local_date = market_now.date()
     if not cal.is_session(local_date):
         return None, None

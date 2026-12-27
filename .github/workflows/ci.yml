@@ -49,6 +49,7 @@ jobs:
               - 'requirements.txt'
               - 'main.py'
               - 'src/brokers/futu/**'
+              - 'scripts/check_akshare_calendar.py'
               - 'scripts/build-backend.ps1'
               - 'scripts/build-backend-macos.sh'
               - 'scripts/macos-signature-audit.sh'
@@ -221,7 +222,8 @@ jobs:
 
   desktop-futu-package-macos:
     name: desktop-futu-package-macos
-    runs-on: macos-15
+    # Validate the Intel release target here. Desktop releases still build both architectures.
+    runs-on: macos-15-intel
     needs: [changes, ai-governance]
     if: needs.changes.outputs.futu_packaging == 'true'
     steps:

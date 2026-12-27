@@ -5,17 +5,14 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
 
-try:
-    import exchange_calendars as xcals
-except ImportError:  # pragma: no cover - dependency is present in supported installs
-    xcals = None
+from src.core.trading_calendar import first_trading_date_on_or_after
 
 from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS, normalize_stock_code, is_bse_code
 from .realtime_types import RealtimeSource, UnifiedRealtimeQuote, safe_float, safe_int
@@ -44,6 +41,11 @@ class TencentFetcher(BaseFetcher):
         self.priority = _read_tencent_priority()
 
     def _fetch_raw_data(self, stock_code: str, start_date: str, end_date: str) -> pd.DataFrame:
+        return self._daily_window(stock_code, start_date, end_date, adjusted=True)
+
+    def _daily_window(
+        self, stock_code: str, start_date: str, end_date: str, *, adjusted: bool
+    ) -> pd.DataFrame:
         code = normalize_stock_code(stock_code)
         symbol = _to_tencent_symbol(code)
         if not symbol:
@@ -61,7 +63,7 @@ class TencentFetcher(BaseFetcher):
         )
         response = requests.get(
             self._KLINE_ENDPOINT,
-            params={"param": f"{symbol},day,{explicit_window},{lookback},qfq"},
+            params={"param": f"{symbol},day,{explicit_window},{lookback},{'qfq' if adjusted else ''}"},
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json,text/plain,*/*"},
             timeout=self._HTTP_TIMEOUT_SECONDS,
         )
@@ -72,9 +74,13 @@ class TencentFetcher(BaseFetcher):
             logger.info("TencentFetcher empty daily history for %s", stock_code)
             return _empty_daily_frame()
 
+        detail = payload["data"][symbol]
+        if not adjusted and detail.get("qfqday"):
+            raise DataFetchError("Expected unadjusted daily bars")
         df = pd.DataFrame(rows)
         first_returned_date = _first_returned_date(df)
         if first_returned_date and _is_capped_history_incomplete(
+            market=symbol[:2] if symbol.startswith(("us", "hk")) else "cn",
             first_returned_date=first_returned_date,
             start_date=start_date,
             lookback=lookback,
@@ -97,7 +103,16 @@ class TencentFetcher(BaseFetcher):
                 end_date,
             )
             return _empty_daily_frame()
+        df.attrs["price_basis"] = "qfq" if detail.get("qfqday") else "day"
+        quote = (detail.get("qt") or {}).get(symbol) if isinstance(detail.get("qt"), dict) else None
+        if isinstance(quote, list) and len(quote) > 1 and isinstance(quote[1], str):
+            df.attrs["instrument_name"] = quote[1].strip()
         return df
+
+    def research_bars(self, code: str, start: str, end: str, *, adjusted: bool) -> pd.DataFrame:
+        """Preserve the returned price basis for research and historical intraday marks."""
+        raw = self._daily_window(code, start, end, adjusted=adjusted)
+        return self._normalize_data(raw, code)
 
     def _resolve_us_exchange_symbol(self, symbol: str) -> str:
         """Resolve Tencent's exchange suffix (for example ``NVDA.OQ``)."""
@@ -297,6 +312,7 @@ def _first_returned_date(df: pd.DataFrame) -> Optional[str]:
 
 def _is_capped_history_incomplete(
     *,
+    market: str,
     first_returned_date: str,
     start_date: str,
     lookback: int,
@@ -310,22 +326,7 @@ def _is_capped_history_incomplete(
         requested_start = datetime.strptime(start_date, "%Y-%m-%d")
     except ValueError:
         return False
-    return first > _first_trading_date_on_or_after(requested_start)
-
-
-def _first_trading_date_on_or_after(start_date: datetime) -> datetime:
-    if xcals is not None:
-        try:
-            cal = xcals.get_calendar("XSHG")
-            session = cal.date_to_session(start_date.date(), direction="next")
-            return datetime.combine(session.date(), datetime.min.time())
-        except Exception:
-            pass
-
-    current = start_date
-    while current.weekday() >= 5:
-        current += timedelta(days=1)
-    return current
+    return first.date() > first_trading_date_on_or_after(market, requested_start.date())
 
 
 def _format_tencent_date(date_text: str) -> Optional[str]:

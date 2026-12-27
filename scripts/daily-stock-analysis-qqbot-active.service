@@ -13,7 +13,7 @@ Environment=HOME=/root
 EnvironmentFile=/data/service/daily-stock-analysis/.env
 EnvironmentFile=/home/ubuntu/.hermes/.env
 EnvironmentFile=/data/service/daily-stock-analysis/.qqbot-bridge.env
-ExecStart=/usr/bin/flock -n /run/lock/daily-stock-analysis-qqbot-active.lock /data/service/daily-stock-analysis/venv/bin/python scripts/run_a_share_and_push_qq.py
+ExecStart=/usr/bin/flock -w 1200 -E 75 /run/lock/daily-stock-analysis-qqbot-active.lock /data/service/daily-stock-analysis/venv/bin/python scripts/run_a_share_and_push_qq.py
 TimeoutStartSec=4h30m
 Nice=10
 UMask=0077

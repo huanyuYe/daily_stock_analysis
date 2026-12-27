@@ -27,13 +27,14 @@ import logging
 import os
 import time
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any
 
 import pandas as pd
 
-from .base import BaseFetcher, STANDARD_COLUMNS
+from .base import BaseFetcher, DataFetchError, STANDARD_COLUMNS
+from .longbridge_cli import LongbridgeDailyCLI
 from .realtime_types import UnifiedRealtimeQuote, RealtimeSource, safe_float
 from .us_index_mapping import is_us_stock_code, is_us_index_code
 from src.core.trading_calendar import MarketPhase, get_market_now, infer_market_phase
@@ -500,11 +501,15 @@ class LongbridgeFetcher(BaseFetcher):
     """
 
     name = "LongbridgeFetcher"
-    priority = int(os.getenv("LONGBRIDGE_PRIORITY", "5"))
+    priority = 5
 
     _CONNECTION_ERRORS = ("client is closed", "context closed", "connection closed")
 
     def __init__(self):
+        try:
+            self.priority = int(os.getenv("LONGBRIDGE_PRIORITY", str(self.priority)))
+        except ValueError:
+            logger.warning("Invalid LONGBRIDGE_PRIORITY, using %d", self.priority)
         self._ctx = None
         self._config = None
         self._ctx_lock = threading.Lock()
@@ -538,6 +543,8 @@ class LongbridgeFetcher(BaseFetcher):
 
     def is_available_for_request(self, capability: str = "") -> bool:
         """Report request-time availability including temporary cooldown."""
+        if capability == "daily_data" and LongbridgeDailyCLI.configured():
+            return True
         if not self._is_available():
             return False
         if self._cooldown_until > time.time():
@@ -567,7 +574,7 @@ class LongbridgeFetcher(BaseFetcher):
     def has_configured_credentials(config: Any = None) -> bool:
         """Return True when runtime config can attempt Longbridge auth."""
         creds = _longbridge_credentials(config)
-        return _has_legacy_credentials(creds) or _has_oauth_credentials(creds)
+        return LongbridgeDailyCLI.configured() or _has_legacy_credentials(creds) or _has_oauth_credentials(creds)
 
     def _get_ctx(self):
         """Lazy-init the QuoteContext (thread-safe)."""
@@ -958,6 +965,17 @@ class LongbridgeFetcher(BaseFetcher):
         if not self.is_available_for_request("daily_data"):
             raise RuntimeError("Longbridge temporarily unavailable for daily_data")
 
+        if LongbridgeDailyCLI.configured():
+            bars = LongbridgeDailyCLI().research_bars(stock_code, start_date, end_date, adjusted=True)
+            # A dropped session silently changes pct_chg and moving averages in
+            # production. Reject this source before computing either indicator.
+            values = bars[["open", "high", "low", "close", "volume"]]
+            valid = (values.gt(0) & values.lt(float("inf"))).all(axis=1)
+            valid &= bars["open"].between(bars["low"], bars["high"])
+            valid &= bars["close"].between(bars["low"], bars["high"])
+            if not valid.all():
+                raise DataFetchError("Invalid Longbridge CLI daily OHLCV")
+            return bars
         symbol = _to_longbridge_symbol(stock_code)
         if symbol is None:
             raise ValueError(f"Cannot convert {stock_code} to Longbridge symbol")

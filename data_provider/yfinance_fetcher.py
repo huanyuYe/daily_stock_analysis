@@ -16,7 +16,7 @@ YfinanceFetcher - 兜底数据源 (Priority 4)
 
 import csv
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import StringIO
 from typing import Optional, List, Dict, Any
 from urllib.error import HTTPError, URLError
@@ -184,6 +184,20 @@ class YfinanceFetcher(BaseFetcher):
         else:
             logger.warning(f"无法确定股票 {code} 的市场，默认使用深市")
             return f"{code}.SZ"
+
+    def get_daily_data(
+        self,
+        stock_code: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        days: int = 30,
+    ) -> pd.DataFrame:
+        """Include the requested session in Yahoo's exclusive-end date range."""
+        if end_date is not None:
+            end = datetime.strptime(end_date, "%Y-%m-%d").date()
+            end_date = (end + timedelta(days=1)).isoformat()
+        # With no cutoff, retain the existing default of excluding today.
+        return super().get_daily_data(stock_code, start_date, end_date, days)
 
     @retry(
         stop=stop_after_attempt(3),

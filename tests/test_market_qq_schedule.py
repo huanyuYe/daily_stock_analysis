@@ -8,14 +8,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from scripts.run_market_and_push_qq import (
+    _already_delivered,
     filter_market_stock_codes,
     parse_profile,
     run_and_push,
 )
+from src.core.trading_calendar import infer_market_phase
 from src.notification import NotificationService
 
 
@@ -322,18 +325,121 @@ class MarketQQScheduleTest(unittest.TestCase):
         self.assertEqual(path.parent, Path(tmpdir))
         self.assertEqual(saved_content, "content")
 
-    def test_timer_timezones_follow_each_market(self):
+    def test_schedules_leave_room_for_peer_runs_and_keep_one_shared_lock(self):
         scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
-        hk = (scripts_dir / "daily-stock-analysis-qqbot-hk-premarket.timer").read_text(
-            encoding="utf-8"
-        )
-        us = (scripts_dir / "daily-stock-analysis-qqbot-us-premarket.timer").read_text(
-            encoding="utf-8"
-        )
+        for profile, slot in {
+            "hk-premarket": "07:00:00 Asia/Hong_Kong",
+            "hk-intraday": "12:25:00 Asia/Hong_Kong",
+            "hk-postmarket": "17:00:00 Asia/Hong_Kong",
+            "us-premarket": "08:00:00 America/New_York",
+            "us-intraday": "12:30:00 America/New_York",
+            "us-postmarket": "16:15:00 America/New_York",
+        }.items():
+            timer = scripts_dir / f"daily-stock-analysis-qqbot-{profile}.timer"
+            content = timer.read_text(encoding="utf-8")
+            self.assertIn(f"OnCalendar=Mon..Fri *-*-* {slot}", content)
+            self.assertIn(f"Unit=daily-stock-analysis-qqbot-market@{profile}.service", content)
+        for name in ("active", "market@"):
+            unit = scripts_dir / f"daily-stock-analysis-qqbot-{name}.service"
+            content = unit.read_text(encoding="utf-8")
+            self.assertIn("flock -w 1200 -E 75 /run/lock/daily-stock-analysis-qqbot-active.lock ", content)
+            self.assertNotIn("Restart=", content)
 
-        self.assertIn("09:00:00 Asia/Hong_Kong", hk)
-        self.assertIn("09:00:00 America/New_York", us)
-        self.assertNotIn("Asia/Shanghai", us)
+    def test_hong_kong_break_and_new_york_dst_use_exchange_clock(self):
+        for market, moment, phase in (
+            ("hk", "2026-12-28T07:00:00+08:00", "premarket"),
+            ("hk", "2026-12-28T12:25:00+08:00", "lunch_break"),
+            ("hk", "2026-12-24T12:25:00+08:00", "postmarket"),
+            ("us", "2026-07-06T20:00:00+08:00", "premarket"),
+            ("us", "2026-12-28T21:00:00+08:00", "premarket"),
+        ):
+            with self.subTest(market=market, moment=moment):
+                value = infer_market_phase(market, datetime.fromisoformat(moment))
+                self.assertEqual(value.value, phase)
+
+    def test_queued_intraday_after_early_close_skips_before_loading_holdings(self):
+        forbidden = Mock(side_effect=AssertionError("expired phase cannot run"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = run_and_push(
+                parse_profile("hk-intraday"), project_root=Path(tmpdir),
+                reports_dir=Path(tmpdir), timeout_seconds=60, portfolio_loader=forbidden,
+                watchlist_loader=forbidden, market_phase_loader=lambda _: "postmarket",
+                command_runner=forbidden, pusher=forbidden,
+            )
+        self.assertEqual(result["reason"], "outside_profile_phase")
+        forbidden.assert_not_called()
+
+    def test_phase_change_while_analyzing_keeps_archive_without_delivery(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            report = root / "report_20260731.md"
+            pusher = Mock(side_effect=AssertionError("expired report cannot be delivered"))
+
+            def generate(command, **kwargs):
+                report.write_text(_foreign_report(), encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            result = run_and_push(
+                parse_profile("us-premarket"), project_root=root, reports_dir=root,
+                timeout_seconds=60, portfolio_loader=lambda: ["AAPL"], watchlist_loader=lambda: [],
+                market_phase_loader=Mock(side_effect=["premarket", "intraday"]),
+                command_runner=generate, pusher=pusher,
+            )
+            self.assertTrue(report.exists())
+            manifest = json.loads(Path(result["run_manifest"]).read_text(encoding="utf-8"))
+            self.assertEqual(manifest["delivery"], {"status": "skipped", "reason": "outside_profile_phase"})
+            pusher.assert_not_called()
+
+    def test_lunch_analysis_claim_precedes_delivery_and_second_run_skips(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            manifest = root / "report_20260731.run.json"
+            delivered = []
+
+            def generate(command, **kwargs):
+                (root / "report_20260731.md").write_text(
+                    _foreign_report("HK00700").replace("美股", "港股"), encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            def send(content):
+                self.assertEqual(json.loads(manifest.read_text())["delivery"]["status"], "sending")
+                delivered.append(content)
+                return {"success": True}
+
+            portfolio = Mock(return_value=["HK00700"])
+            args = dict(
+                project_root=root, reports_dir=root, timeout_seconds=60, portfolio_loader=portfolio,
+                watchlist_loader=lambda: [], market_phase_loader=lambda _: "lunch_break",
+                command_runner=generate, pusher=send,
+            )
+            first = run_and_push(parse_profile("hk-intraday"), **args)
+            second = run_and_push(parse_profile("hk-intraday"), **args)
+            self.assertTrue(first["success"])
+            self.assertEqual(second["reason"], "already_delivered")
+            portfolio.assert_called_once()
+            self.assertEqual(len(delivered), 1)
+
+    def test_us_session_date_controls_duplicate_and_ambiguous_receipt_checks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            manifest = root / "report_20261229.run.json"
+            profile = parse_profile("us-postmarket")
+            day = date(2026, 12, 28)
+            created = datetime.fromisoformat("2026-12-29T05:45:00+08:00")
+            for state in ("sending", "failed", "delivered", "not_attempted", "skipped"):
+                manifest.write_text(json.dumps({
+                    "profile": profile.name, "created_at": created.isoformat(),
+                    "delivery": {"status": state},
+                }))
+                os.utime(manifest, (created.timestamp(), created.timestamp()))
+                if state in {"sending", "failed"}:
+                    with self.assertRaisesRegex(RuntimeError, "receipt verification"):
+                        _already_delivered(root, profile, day)
+                else:
+                    self.assertEqual(_already_delivered(root, profile, day), state == "delivered")
+                self.assertFalse(_already_delivered(root, profile, date(2026, 12, 29)))
+                self.assertFalse(_already_delivered(root, parse_profile("us-intraday"), day))
 
 
 if __name__ == "__main__":

@@ -3,8 +3,12 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
+
+from scripts.check_akshare_calendar import verify_calendar
 
 
 class DesktopPackagingAssetsTestCase(unittest.TestCase):
@@ -39,8 +43,30 @@ class DesktopPackagingAssetsTestCase(unittest.TestCase):
 
         self.assertIn("--collect-data akshare", macos_script)
         self.assertIn("'--collect-data', 'akshare'", windows_script)
-        self.assertIn("_internal/akshare/file_fold/calendar.json", macos_script)
-        self.assertIn("_internal\\akshare\\file_fold\\calendar.json", windows_script)
+        for script in (macos_script, windows_script):
+            self.assertGreaterEqual(script.count("akshare.data"), 2)
+        self.assertIn("check_akshare_calendar.py", macos_script)
+        self.assertIn("check_akshare_calendar.py", windows_script)
+
+    def test_calendar_matches_installed_layout_and_content(self):
+        for layout in ("file_fold", "data"):
+            for prefix in ("", "_internal"):
+                with self.subTest(layout=layout, prefix=prefix), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    installed = root / "installed.json"
+                    installed.write_bytes(b"[]")
+                    rel = Path("akshare", layout, "calendar.json")
+                    package = Mock(files=[rel])
+                    package.locate_file.return_value = installed
+                    with self.assertRaises(FileNotFoundError):
+                        verify_calendar(root, package)
+                    target = root / prefix / rel
+                    target.parent.mkdir(parents=True)
+                    target.write_bytes(b"incomplete")
+                    with self.assertRaises(ValueError):
+                        verify_calendar(root, package)
+                    target.write_bytes(installed.read_bytes())
+                    self.assertEqual(verify_calendar(root, package), target)
 
 
 if __name__ == "__main__":
