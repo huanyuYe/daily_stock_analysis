@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import json
 from pathlib import Path
 import re
-from urllib.parse import parse_qs, quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from lxml import etree, html
@@ -29,7 +30,7 @@ def _timestamp(raw: str, kind: str) -> tuple[datetime, bool]:
     except ValueError:
         stamp = parsedate_to_datetime(value)
     if stamp.tzinfo is None:
-        if kind in {"csrc", "eastmoney", "hkma", "deepseek"}:
+        if kind in {"csrc", "eastmoney", "hkma", "deepseek"} or (only_date and kind in {"kimi", "zhipu"}):
             stamp = stamp.replace(tzinfo=BEIJING)
         elif only_date and kind == "anthropic":
             stamp = stamp.replace(tzinfo=ZoneInfo("America/Los_Angeles"))
@@ -49,9 +50,18 @@ def _article_link(base: str, link: str, hosts: tuple[str, ...]) -> str:
 
 
 def _newsroom(kind: str, content: bytes) -> Iterator[tuple[str, str, str, str]]:
-    """These two first-party sites show dates without times. Keep that precision."""
+    """Read dates from the same card as each headline, including pinned entries."""
     doc = html.fromstring(content.decode("utf-8"))
-    if kind == "deepseek":
+    if kind == "minimax":
+        for card in doc.xpath("//a[starts-with(@href,'/blog/')]//article[.//h2 and .//time[@datetime]]"):
+            yield (card.xpath("string(.//h2)"), card.xpath("string(.//p)"),
+                   card.xpath("string(ancestor::a[1]/@href)"), card.xpath("string(.//time/@datetime)"))
+    elif kind == "kimi":
+        for link in doc.xpath("//a[starts-with(@href,'/en/blog/') and @aria-label]"):
+            day = link.xpath("string(../div/p)").strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                yield link.get("aria-label"), "", link.get("href"), day
+    elif kind == "deepseek":
         day = ""
         for head in doc.xpath("//article//h2 | //article//h3"):
             if head.tag == "h2":
@@ -61,7 +71,7 @@ def _newsroom(kind: str, content: bytes) -> Iterator[tuple[str, str, str, str]]:
                 following = head.getnext()
                 note = following.text_content() if following is not None and following.tag == "p" else ""
                 yield head.text_content(), note, "#" + quote(head.get("id")), day
-    else:
+    elif kind == "anthropic":
         for stamp in doc.xpath("//time"):
             links = stamp.xpath("../..//a[@href][.//h2 or .//h3]")
             if len(links) == 1:
@@ -79,7 +89,19 @@ def _rows(value: object) -> Iterator[dict]:
 def _records(kind: str, url: str, content: bytes, prefer_updated: bool) -> Iterator[tuple[str, str, str, str]]:
     if kind == "feed":
         yield from iter_feed(content, 40, prefer_updated=prefer_updated)
-    elif kind in {"anthropic", "deepseek"}:
+    elif kind == "zhipu":
+        # Mintlify pubDate can be the documentation edit time. Sections share one date anchor.
+        sections = {}
+        for day, note, link, _ in iter_feed(content, 40):
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and link == url.removesuffix("/rss.xml") + "#" + day:
+                body = re.sub(r"^\W+", "", clean(note[:12000]))
+                if body:
+                    sections.setdefault((link, day), []).append(body)
+        for (link, day), notes in sections.items():
+            distinct = sorted(set(notes))
+            headlines = [note.split("。", 1)[0][:max(24, 60 // len(distinct))] for note in distinct]
+            yield " · ".join(headlines), " ".join(distinct), link, day
+    elif kind in {"anthropic", "deepseek", "kimi", "minimax"}:
         yield from _newsroom(kind, content)
     elif kind in {"csrc", "eastmoney", "hkma", "papers", "models"}:
         data = json.loads(content)
@@ -145,11 +167,31 @@ def fetch_feed(name: str, url: str, tags: tuple[str, ...], *, prefer_updated: bo
     return _read(name, url, tags, prefer_updated=prefer_updated, max_bytes=max_bytes)
 
 
+def _releases(result: SourceResult, spec: dict) -> SourceResult:
+    # GitHub Atom also includes pre-releases. A feed of only canaries is healthy but quiet.
+    prefix = spec["url"].removesuffix("/releases.atom") + "/releases/tag/"
+    releases = [a for a in result.items if a.url.startswith(prefix)]
+    stable = []
+    for article in releases:
+        package, _, version = unquote(article.url[len(prefix):]).rpartition("@")
+        product = spec["packages"].get(package)
+        if not product or not re.fullmatch(r"v?\d+\.\d+\.\d+", version):
+            continue
+        # Strip the generated Changesets header, including its contributor handle.
+        note = re.sub(r"^(?:What's changed\s+|\d+\.\d+\.\d+ (?:Patch|Minor|Major) Changes "
+                      r"#\d+ [a-f0-9]+ Thanks @[\w-]+\s*!\s*-\s*)", "", article.summary)
+        title = f"{product} {version}" + (f" · {note[:100]}" if note else "")
+        stable.append(replace(article, title=title, summary=note))
+    return SourceResult(result.source, tuple(stable), "" if releases else "no releases for this repository")
+
+
 def _source(spec: dict) -> SourceResult:
     url = spec["url"]
     hosts = tuple(spec.get("hosts") or [urlsplit(url).hostname])
-    return _read(spec["name"], url, tuple(spec["tags"]), kind=spec.get("kind", "feed"),
-                 hosts=hosts, primary=spec.get("primary", False))
+    kind = spec.get("kind", "feed")
+    result = _read(spec["name"], url, tuple(spec["tags"]), kind="feed" if kind == "github_release" else kind,
+                   hosts=hosts, primary=spec.get("primary", False))
+    return _releases(result, spec) if not result.error and kind == "github_release" else result
 
 
 def collect(path: Path) -> list[SourceResult]:
@@ -166,6 +208,11 @@ def collect(path: Path) -> list[SourceResult]:
                 or any(not isinstance(group, list) or not all(isinstance(x, str) and x.strip() for x in group)
                        for group in (source["tags"], source.get("hosts", [])))):
             raise ValueError("Invalid intelligence source configuration")
+        if source.get("kind") == "github_release":
+            packages = source.get("packages")
+            if not isinstance(packages, dict) or not packages or not all(
+                    isinstance(v, str) and v.strip() for v in packages.values()):
+                raise ValueError("Expected release package names")
     if len({s["name"] for s in catalog}) != len(catalog):
         raise ValueError("Duplicate intelligence source names")
     with ThreadPoolExecutor(max_workers=6) as pool:

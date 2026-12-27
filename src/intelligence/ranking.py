@@ -107,7 +107,9 @@ _AI = re.compile(r"模型|智能体|推理|多模态|开源|人工智能|\b(?:AI
 
 def _relation(item: Article, old: Article) -> str:
     if identity(item) == identity(old):
-        if (item.urgent and old.urgent) or item.published <= old.published:
+        # A date-only changelog can gain new sections without a newer timestamp.
+        same_day = item.date_only and old.date_only and item.published == old.published
+        if (item.urgent and old.urgent) or (item.published <= old.published and not same_day):
             return "repeat"
         if item.urgent and not old.urgent:
             return "update"

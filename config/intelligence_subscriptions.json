@@ -5,7 +5,7 @@
   "keywords": {
     "中国模型": ["DeepSeek", "Kimi", "通义千问", "智谱", "GLM", "MiniMax", "蚂蚁百灵", "豆包", "混元", "月之暗面", "文心大模型", "阶跃星辰", "Qwen"],
     "算力": ["GPU", "HBM", "HBM4E", "数据中心", "光模块", "算力", "英伟达", "NVIDIA", "inference", "infrastructure"],
-    "智能体": ["Agent", "Agents", "智能体", "企业部署", "coding", "Codex", "Claude Code"],
+    "智能体": ["Agent", "Agents", "智能体", "企业部署", "coding", "Codex", "Claude Code", "Kimi Code"],
     "模型发布": ["发布", "开源", "上线", "降价", "release", "introducing", "launch", "available", "open weight", "开放接口", "正式商用"],
     "厂商活动": ["开发者大会", "开发者日", "开放日", "直播", "峰会", "devday", "summit", "conference", "webinar", "event"],
     "机器人": ["机器人", "robotics", "humanoid", "具身智能", "自动驾驶"],

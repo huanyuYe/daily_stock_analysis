@@ -1,16 +1,20 @@
 """Offline coverage of production source contracts and public link boundaries."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from src.intelligence import sources
+from src.intelligence.bulletin import compose
 from src.intelligence.feeds import canonical_url, iter_feed
 from src.intelligence.http import FeedError
-from src.intelligence.models import BEIJING
+from src.intelligence.models import BEIJING, SourceResult
+from src.intelligence.ranking import Previous, Subscriptions
 
 CATALOG = json.loads((Path(__file__).parents[1] / "config/intelligence_sources.json").read_text(encoding="utf-8"))
+SUBSCRIPTIONS = Subscriptions.load(Path(__file__).parents[1] / "config/intelligence_subscriptions.json")
 
 
 def test_feed_namespaces_guids_and_limit():
@@ -109,6 +113,74 @@ def test_firm_newsrooms_do_not_invent_a_time(monkeypatch):
         <a href="/news/event"><h2>Conference</h2><p>New event</p></a></article>""")
     assert article.primary and article.date_only and article.published.day == 5
     assert article.summary == "New event" and article.title == "Conference"
+
+
+def test_chinese_newsrooms_bind_dates_to_cards_and_collapse_pinned_duplicates(monkeypatch):
+    card = """<div><a href="/en/blog/research" aria-label="Kimi research"></a>
+        <div><p>2026-12-22</p></div></div>"""
+    kimi = _read(monkeypatch, "kimi", card * 2 + '<div><a href="/en/blog/other" aria-label="No date"></a></div>')
+    assert kimi.title == "Kimi research" and kimi.url == "https://www.kimi.com/en/blog/research"
+    assert kimi.date_only and kimi.published.isoformat() == "2026-12-22T00:00:00+08:00"
+    minimax = _read(monkeypatch, "minimax", """
+        <time datetime="2025-12-01T12:00:00Z"></time>
+        <a href="/blog/partner"><article><h2>企业合作</h2><p>落地详情</p>
+        <time datetime="2026-12-22T18:11:34.000Z"></time></article></a>
+        <a href="/blog/other"><article><h2>Missing time</h2></article></a>""")
+    assert minimax.title == "企业合作" and minimax.summary == "落地详情"
+    assert minimax.published.astimezone(BEIJING).day == 23 and not minimax.date_only
+
+
+def test_release_notes_use_announcement_date_and_keep_sections_with_same_anchor(monkeypatch):
+    def note(day, text):
+        return f"""<item><title>{day}</title><link>https://docs.bigmodel.cn/cn/update/new-releases#2026-11-23</link>
+            <description>{text}</description><pubDate>Thu, 03 Dec 2026 07:41:34 GMT</pubDate></item>"""
+
+    first = note("2026-11-23", "💬 模型更新。支持图像。")
+    earlier = _read(monkeypatch, "zhipu", "<rss><channel>" + first + "</channel></rss>")
+    notes = first + note("2026-11-23", "增加接口。")
+    notes += note("2026-12-03", "标题日期与原文不符")
+    article = _read(monkeypatch, "zhipu", "<rss><channel>" + notes + "</channel></rss>")
+    assert article.primary and "模型更新" in article.title and "增加接口" in article.title
+    assert article.date_only and article.published.isoformat() == "2026-11-23T00:00:00+08:00"
+    assert "支持图像" in article.summary and "标题日期" not in article.summary
+    now = datetime(2026, 11, 23, 12, 15, tzinfo=BEIJING)
+    result = SourceResult(article.source, (article,))
+    history = [Previous(earlier, now.replace(hour=7), 42)]
+    page, = compose([result], SUBSCRIPTIONS, history, now).pages
+    assert page.reply_to == 42 and "增加接口" in page.text
+    history.append(Previous(article, now, 43))
+    edited = notes.replace("03 Dec", "10 Dec")
+    refresh = _read(monkeypatch, "zhipu", "<rss><channel>" + edited + "</channel></rss>")
+    assert not compose([SourceResult(article.source, (refresh,))], SUBSCRIPTIONS, history, now).stats["selected"]
+
+
+@pytest.mark.parametrize("repo,tag", [
+    ("anthropics/claude-code", "v2.1.1"),
+    ("MoonshotAI/kimi-code", "%40moonshot-ai%2Fkimi-code%402.11.1"),
+    ("MoonshotAI/kimi-code", "kimi-code-desktop%401.8.1"),
+])
+def test_release_feeds_check_repository_and_skip_preview_only_windows(monkeypatch, repo, tag):
+    spec = next(s for s in CATALOG if s["url"] == f"https://github.com/{repo}/releases.atom")
+
+    def entry(owner, version):
+        return f"""<entry><title>Incorrect version 9.9.9</title><updated>2026-12-28T00:00:00Z</updated>
+            <summary>2.11.1 Patch Changes #7334 9775320 Thanks @contributor ! - Optimize prompts</summary>
+            <link href="https://github.com/{owner}/releases/tag/{version}"/></entry>"""
+
+    content = entry(repo, tag + "-canary.20261227022320-5196b4b") + entry(repo, tag + "-rc.1")
+    monkeypatch.setattr(sources, "fetch_bytes", lambda *a, **kw: f"<feed>{content}</feed>".encode())
+    quiet = sources._source(spec)
+    assert not quiet.items and not quiet.error
+    content += entry("other/repo", tag) + entry(repo, "other%401.2.3") + entry(repo, tag)
+    article, = sources._source(spec).items
+    assert article.url == f"https://github.com/{repo}/releases/tag/{tag}" and article.primary
+    assert article.summary == "Optimize prompts" and "9.9.9" not in article.title
+    now = datetime(2026, 12, 28, 12, 15, tzinfo=BEIJING)
+    page, = compose([sources._source(spec)], SUBSCRIPTIONS, [], now).pages
+    assert "Optimize prompts" in page.text and tag.split("%40")[-1] in page.text
+    assert "智能体" in page.text and "@contributor" not in page.text
+    content = entry("other/repo", tag)
+    assert sources._source(spec).error
 
 
 def test_papers_and_models_keep_original_provenance(monkeypatch):

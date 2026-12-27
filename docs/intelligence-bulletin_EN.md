@@ -11,6 +11,14 @@ The bulletin monitors public evidence for personal research. Jobs start daily at
 - `config/intelligence_social.json` lists announcements, incident feeds, public authors and operator activity. Add an authorized HTTPS RSS/Atom feed such as `{"name":"Vendor","kind":"weibo","author":"numeric UID","url":"https://example.org/feed.xml","tags":["中国模型","运营动态"]}`. The original Weibo URL must match the UID. For X use kind `x` and an account handle without @. Only matching status URLs qualify. Unconfigured accounts are outside coverage.
 - For private changes, copy all three files into a protected directory, set `DSA_INTELLIGENCE_CONFIG_DIR` in the job environment, or use `--config`. The next run reads the changes. Keep secrets and private subscriptions outside Git.
 
+### Interpreting vendor updates
+
+The bulletin reads [Kimi research](https://www.kimi.com/blog/), [Zhipu releases](https://docs.bigmodel.cn/cn/update/new-releases) and [MiniMax research](https://www.minimax.cn/blog). A Zhipu feed edit can postdate the announcement. The reader requires matching dates in the heading and link fragment and combines sections under the same dated link. Kimi retains day precision. MiniMax timestamps are converted to Beijing time. The Kimi Code and Claude Code feeds accept three-part release versions from their respective GitHub repositories and exclude prerelease tags such as canary, alpha and rc.
+
+New content on the same date-only announcement can trigger a reply. A change to the feed timestamp alone does not. For `github_release` feeds, `packages` maps allowed package names to display names. The empty string selects tags with no package prefix. Headlines use the repository tag and a short change summary.
+
+Microsoft Foundry, Meta machine learning and the NVIDIA developer blog provide implementation examples. Commercial adoption still needs evidence from orders or financial reports.
+
 ## Selection and continuity
 
 The score considers age, primary sources, keywords and developments. The normal caps are two stories per source and three per topic, with exceptions for confirmed quota changes. Per-source failures appear under `errors`. The seven-day history suppresses repeats by canonical URL, title and revision. New developments from the current or preceding two Beijing dates use [Telegram replies](https://core.telegram.org/bots/api#replyparameters) to jump to the earlier message. Changed URLs also carry a prior-source link. Matching is heuristic and can miss translations. Deleted parent messages do not block delivery.
