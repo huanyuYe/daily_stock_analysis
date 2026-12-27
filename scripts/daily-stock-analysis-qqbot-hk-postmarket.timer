@@ -2,7 +2,7 @@
 Description=Hong Kong postmarket portfolio analysis and QQ push
 
 [Timer]
-OnCalendar=Mon..Fri *-*-* 16:15:00 Asia/Hong_Kong
+OnCalendar=Mon..Fri *-*-* 17:00:00 Asia/Hong_Kong
 AccuracySec=1min
 Unit=daily-stock-analysis-qqbot-market@hk-postmarket.service
 

@@ -236,7 +236,8 @@ deduplicating. This ensures an explicitly watched symbol such as `HK00700`
 remains monitored even when it is not a current Futu position. The wrapper
 never calls Futu quote subscription or trading APIs. The normal data-provider fallback chain supplies market data, while
 reports are isolated below `reports/<market>/<phase>/` before the same
-fresh-report check and official QQ delivery.
+fresh-report check. The delivery service uses `DSA_SCHEDULED_REPORT_CHANNEL`
+to select QQ, Telegram private chat or archive-only mode.
 
 Each completed HK/US wrapper result records `analysis_duration_seconds`,
 `total_duration_seconds`, `within_target_duration` and non-sensitive upstream
@@ -250,30 +251,39 @@ Before delivery, the wrapper parses the aggregate report and compares its
 summary/detail symbols with the exact holdings/watchlist union passed to
 `main.py`. It writes `report_YYYYMMDD.run.json` beside the report with expected,
 completed, missing, unexpected and duplicate symbols plus non-sensitive
-upstream counters. The same manifest records delivery as `not_attempted`,
-`delivered`, or `failed`; only an explicit `success=true` response from the QQ
-pusher completes the run, and message IDs or provider error text are not written
-to the manifest. Any parse or coverage mismatch fails the unit and refuses QQ
-delivery even if the child process returned zero. A one-shot `main.py` analysis
+upstream counters. A coverage or parse error records `not_attempted` and
+fails the unit even if the child process returned zero. An expired phase
+or disabled channel records `skipped`. The wrapper marks the report `sending`
+before the first network call and `delivered` only after a successful receipt.
+Telegram manifests can include confirmed message IDs, including IDs collected
+before a partial failure. The same profile on the same exchange-local date
+skips an already delivered report. A `sending` or `failed` record blocks a
+blind retry. Check the destination first and preserve the original manifest
+before moving it aside for an intentional retry. A one-shot `main.py` analysis
 that returns an explicit failure now also exits non-zero through the shared
 runtime lock, so systemd cannot mark a partial run successful.
 
 The bundled `daily-stock-analysis-qqbot-market@.service` shares the A-share
-`flock`, so constrained hosts run only one market analysis at a time. Its six
-timers are:
+`flock`, so constrained hosts run only one market analysis at a time. Both
+services wait up to 20 minutes for the lock. Exit status 75 identifies a
+lock timeout. Neither service retries a timed-out or ambiguous delivery.
+The six HK/US timers use the exchange clock.
 
-- HK: 09:00, 12:05, and 16:15 in `Asia/Hong_Kong`;
-- US: 09:00, 12:30, and 16:15 in `America/New_York`.
+- HK runs at 07:00, 12:25 and 17:00 in `Asia/Hong_Kong`.
+- US runs at 08:00, 12:30 and 16:15 in `America/New_York`.
 
-Using the exchange-local IANA timezone lets systemd handle US daylight-saving
-changes. Before reading Futu holdings, `exchange_calendars` checks the target
-market date; holidays and unknown calendar state fail closed without analysis
-or delivery. The timer weekday restriction alone is not treated as a trading
-calendar.
+The first US slot is 20:00 in Beijing during US daylight saving time and
+21:00 in winter. After acquiring the lock, the wrapper checks
+`exchange_calendars` before reading Futu holdings and again before dispatch.
+Lunch breaks and closing auctions count as intraday. A half-day session
+that has already closed skips the intraday job. A report that crosses into
+another phase or day during analysis stays archived without delivery.
+Holidays and unknown calendar states skip analysis and delivery.
 
 Install the service template and only the timers you want to enable:
 
 ```bash
+sudo install -m 0644 scripts/daily-stock-analysis-qqbot-active.service /etc/systemd/system/
 sudo install -m 0644 scripts/daily-stock-analysis-qqbot-market@.service /etc/systemd/system/
 sudo install -m 0644 scripts/daily-stock-analysis-qqbot-hk-*.timer /etc/systemd/system/
 sudo install -m 0644 scripts/daily-stock-analysis-qqbot-us-*.timer /etc/systemd/system/
@@ -287,14 +297,29 @@ sudo systemctl enable --now \
   daily-stock-analysis-qqbot-us-postmarket.timer
 ```
 
+After upgrading an already active installation, restart the changed
+**timers** to refresh their next elapse times. Leave the analysis services
+alone. Verify the next market-local triggers with `systemctl list-timers`.
+
+```bash
+sudo systemctl restart daily-stock-analysis-qqbot-hk-{premarket,intraday,postmarket}.timer \
+  daily-stock-analysis-qqbot-us-premarket.timer
+systemctl list-timers 'daily-stock-analysis-*'
+```
+
 Before enabling them, verify that Futu OpenD is reachable in query-only mode
 and that at least one HK or US holding exists. Longbridge credentials and quote
 entitlement are independent from Futu and optional; without them, the normal
 AkShare/YFinance fallbacks remain visible as fallback sources.
 
 The separate [cross-market theme report](cross-market-theme-report.md) reuses
-these fresh phase archives and the same QQ delivery path. Its Beijing-time
+these fresh phase archives and the same scheduled delivery path. Its Beijing-time
 timers run at 09:25 (US-close catalyst mapping) and 16:50 (A/HK-close
-validation). The theme service waits up to 20 minutes for the shared analysis
-lock instead of silently dropping a run, and it refuses to push when the
-required same-session report or same-day morning evidence snapshot is absent.
+validation). When A-shares trade, validation at 16:50 uses the completed
+A-share report if the HK archive is pending. On HK-only trading days, including
+half days, the 16:50 run defers to the HK postmarket job starting at 17:00.
+Install the instance-specific `OnSuccess` drop-in in the linked guide to run
+validation after that job succeeds. Both rounds skip joint holidays, and a
+daily receipt prevents duplicate sends. The theme service waits up to 20 minutes for the
+shared analysis lock and refuses to push when the required same-session
+report or same-day morning evidence snapshot is absent.

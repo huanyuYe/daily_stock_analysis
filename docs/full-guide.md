@@ -1357,6 +1357,8 @@ PUSHOVER_API_TOKEN=your_api_token
 - 美股历史数据与实时行情均统一使用 YFinance，以避免 akshare 美股复权异常导致的技术指标错误
 
 ### Longbridge（长桥）
+
+已登录长桥 CLI 的主机可设置 `DSA_LONGBRIDGE_CLI` 为可执行文件绝对路径，使用 CLI 读取日线和研究标的名称。进程以 root 启动时，须将 `DSA_LONGBRIDGE_CLI_USER` 设为持有登录态的非 root 用户。实时行情仍使用 SDK 授权。日线优先级 `LONGBRIDGE_PRIORITY` 默认 5，数字越小越优先。请留意历史行情的标的数限制。离线浏览、自动抽选和信号回测见[私有研究看板](stock-research.md)。
 - 美股/港股数据兜底，补充 YFinance 缺失的量比、换手率、PE 等字段
 - 新接入推荐使用 Longbridge 官方 OAuth 2.0：client_id 优先使用 `LONGBRIDGE_OAUTH_CLIENT_ID`，留空且没有 Legacy Access Token 时兼容使用 `LONGBRIDGE_APP_KEY`；先在可交互环境执行 `python scripts/generate_longbridge_oauth_token.py --client-id <client_id>` 生成 SDK token 缓存
 - GitHub Actions / Docker 等 headless 环境不能在分析任务里等待浏览器授权；可将本机 `~/.longbridge/openapi/tokens/<client_id>` 文件 base64 后配置为 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`
@@ -1368,6 +1370,8 @@ PUSHOVER_API_TOKEN=your_api_token
 - 仅在 YFinance（美股）或 AkShare（港股）返回数据不完整时自动触发，不影响 A 股链路
 - 未配置凭据时不会实例化该可选数据源；若运行时出现连接关闭类异常，会在冷却期内临时跳过 Longbridge，避免请求级频繁重连
 - 美股实时行情按实际市场阶段优先读取盘前、盘后或夜盘报价对象，并把 provider 时间戳、`trade_session` 和交易状态写入分析上下文；若对应扩展时段报价或权限不可用，则保留常规报价及其时间戳，由 stale 元数据暴露时效性，不把旧常规报价伪装为扩展时段实时价
+
+定时分析按各交易所最近完整收盘日读取和保存日线。Agent 预取、历史工具和数据库上下文沿用同一截止日。盘中实时报价独立展示，避免未收盘日线导致盘后更新被误跳过。长桥 CLI 日线批次存在异常价量时，按现有数据源优先级尝试其他可用来源。研究看板逐日剔除异常，缺少连续数据时均线留空。
 
 ### 东财接口频繁失败时的处理
 

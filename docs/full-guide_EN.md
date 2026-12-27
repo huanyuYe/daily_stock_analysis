@@ -1203,6 +1203,8 @@ System defaults to AkShare (free), also supports other data sources:
 - US stock historical and real-time data both use YFinance exclusively to avoid technical indicator errors from akshare's US stock adjustment issues
 
 ### Longbridge
+
+On a signed-in host, set `DSA_LONGBRIDGE_CLI` to the absolute executable path for daily bars and research labels. A root service must set `DSA_LONGBRIDGE_CLI_USER` to the non-root account with the active login. Live quotes still require SDK credentials. Daily priority `LONGBRIDGE_PRIORITY` defaults to 5, with lower numbers tried first. Historical requests are subject to symbol quotas. See the [private research dashboard](stock-research_EN.md) for offline viewing, scheduled sampling and signal evaluation.
 - Optional fallback for US/HK stocks, mainly used to supplement fields that YFinance may miss
 - New integrations should use Longbridge OAuth 2.0: the client id is read from `LONGBRIDGE_OAUTH_CLIENT_ID`, or from `LONGBRIDGE_APP_KEY` when no Legacy Access Token is configured; run `python scripts/generate_longbridge_oauth_token.py --client-id <client_id>` once on an interactive machine to generate the SDK token cache
 - For GitHub Actions / Docker headless runs, base64 the local `~/.longbridge/openapi/tokens/<client_id>` file and store it as `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`
@@ -1212,6 +1214,8 @@ System defaults to AkShare (free), also supports other data sources:
 - If credentials are absent, the optional Longbridge fetcher is not instantiated
 - When runtime errors such as `client is closed`, `context closed`, or `connection closed` occur, Longbridge enters a short cooldown window and US/HK daily or realtime requests automatically fall back to YFinance / AkShare instead of reconnecting on every request
 - US realtime quotes select Longbridge premarket, postmarket, or overnight payloads according to the actual market phase. Provider timestamps, `trade_session`, and trade status are preserved in the analysis context. If an entitled extended-hours payload is unavailable, the regular quote remains explicitly timestamped so stale metadata exposes the limitation instead of presenting it as an extended-hours realtime price.
+
+Scheduled analysis reads and stores daily candles through the most recent completed session on the local exchange. Agent prefetch, history tools and database context use that cutoff. Intraday quotes stay separate, so a partial candle cannot satisfy the post-close checkpoint. An invalid Longbridge CLI price or volume sends the daily request to the next available provider. The research dashboard drops invalid daily rows and leaves moving averages blank across gaps.
 
 ---
 

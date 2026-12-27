@@ -9,16 +9,16 @@
       "board_keywords": ["光通信", "通信设备", "CPO", "光模块", "光纤"],
       "us_proxies": ["LITE", "COHR", "CIEN"],
       "official_symbols": ["LITE"],
-      "target_symbols": ["600487", "002008", "301489"]
+      "target_symbols": ["600487", "002008", "301489", "300308", "300502", "601869", "000988", "HK01879", "HK03308", "HK06166", "HK06869"]
     },
     {
       "id": "memory_storage",
       "label": "存储芯片 / 高阶封装",
       "keywords": ["存储", "DRAM", "NAND", "NOR Flash", "HBM", "memory", "advanced packaging", "先进封装"],
       "board_keywords": ["存储芯片", "存储", "先进封装", "HBM"],
-      "us_proxies": ["MU", "WDC", "STX"],
+      "us_proxies": ["MU", "WDC", "SNDK"],
       "official_symbols": ["MU"],
-      "target_symbols": ["002409", "688300", "688233", "603690"]
+      "target_symbols": ["002409", "688300", "688233", "603690", "002156", "600584", "688008", "688825", "002185", "HK06809"]
     },
     {
       "id": "semiconductor_materials",
@@ -27,16 +27,43 @@
       "board_keywords": ["半导体设备", "半导体材料", "电子化学品", "光刻胶", "电子特气"],
       "us_proxies": ["AMAT", "LRCX", "KLAC"],
       "official_symbols": ["AMAT"],
-      "target_symbols": ["002409", "688300", "688233", "603690", "688368"]
+      "target_symbols": ["002409", "688300", "688233", "603690", "688368", "300604", "688012", "688072", "688082", "HK00522", "HK03757"]
+    },
+    {
+      "id": "compute_chips",
+      "label": "处理器 / AI 芯片",
+      "keywords": ["GPU", "CPU", "推理芯片", "AI 芯片", "AI芯片", "AI accelerator", "AI chip"],
+      "board_keywords": ["GPU", "算力芯片", "AI芯片", "集成电路设计"],
+      "us_proxies": ["NVDA", "AMD", "AVGO"],
+      "official_symbols": ["NVDA"],
+      "target_symbols": ["688047", "688256", "688220", "HK02533", "HK06082", "HK09903", "HK09917"]
+    },
+    {
+      "id": "foundry",
+      "label": "晶圆制造",
+      "keywords": ["晶圆", "代工产能", "成熟制程", "先进制程", "晶圆代工", "foundry", "wafer capacity"],
+      "board_keywords": ["晶圆代工", "晶圆制造", "集成电路制造", "功率半导体"],
+      "us_proxies": ["TSM", "UMC", "GFS"],
+      "official_symbols": ["TSM"],
+      "target_symbols": ["688347", "688981", "688396", "HK00981", "HK01347", "HK02577"]
+    },
+    {
+      "id": "electronic_interconnect",
+      "label": "PCB / 电子互连",
+      "keywords": ["PCB", "覆铜板", "印制电路", "封装基板", "电子制造服务", "printed circuit board", "interconnect"],
+      "board_keywords": ["PCB", "印制电路", "覆铜板", "电子制造", "连接器"],
+      "us_proxies": ["TTMI", "FLEX", "JBL"],
+      "official_symbols": ["TTMI"],
+      "target_symbols": ["002916", "002475", "002463", "HK01377", "HK01888", "HK02475", "HK02476"]
     },
     {
       "id": "ai_cloud_apps",
       "label": "AI 云与应用",
       "keywords": ["AI云", "云计算", "算力租赁", "大模型", "推理", "AI cloud", "cloud computing", "inference", "hyperscaler"],
       "board_keywords": ["云服务", "云计算", "AI应用", "互联网服务", "大模型"],
-      "us_proxies": ["CRWV", "NBIS", "ORCL"],
+      "us_proxies": ["GOOGL", "NBIS", "ORCL"],
       "official_symbols": ["ORCL"],
-      "target_symbols": ["HK00700", "HK09988", "HK03896", "HK02533", "HK01879", "688368"]
+      "target_symbols": ["HK00700", "HK09988", "HK03896", "HK00941", "HK00100", "HK02513", "HK09888", "688368"]
     },
     {
       "id": "compute_power_thermal",

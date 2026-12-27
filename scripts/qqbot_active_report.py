@@ -8,6 +8,7 @@ import hashlib
 import http.client
 import json
 import os
+import struct
 import sys
 import time
 import urllib.error
@@ -214,6 +215,51 @@ def _scheduled_channel() -> str:
     return channel
 
 
+def _scheduled_telegram_target() -> tuple[str, str, dict[str, str]]:
+    if _scheduled_channel() != "telegram":
+        raise RuntimeError("Telegram private delivery requires the scheduled Telegram channel")
+    return _telegram_target()
+
+
+def _telegram_scope(target: dict[str, str]) -> str:
+    destination = f"{target['chat_id']}:{target.get('message_thread_id', '')}"
+    return hashlib.sha256(destination.encode()).hexdigest()[:16]
+
+
+def telegram_delivery_scope() -> str:
+    """Return the private destination's existing history namespace without opening a ledger."""
+    _, _, target = _scheduled_telegram_target()
+    return _telegram_scope(target)
+
+
+def send_telegram_photo(photo: bytes, caption: str) -> dict[str, Any]:
+    """Upload one inline PNG with a plain caption. Never retry an unconfirmed send."""
+    from urllib3.filepost import encode_multipart_formdata
+
+    token, chat, target = _scheduled_telegram_target()
+    if not caption.strip() or len(caption.encode("utf-16-le")) > 1024 * 2:
+        raise ValueError("Telegram caption must contain 1 to 1024 UTF-16 units")
+    if (len(photo) < 33 or len(photo) > 10 * 1024 * 1024
+            or not photo.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")):
+        raise ValueError("Expected a PNG photo up to 10 MB")
+    width, height = struct.unpack_from(">II", photo, 16)
+    if not min(width, height) or width + height > 10000 or max(width, height) > 20 * min(width, height):
+        raise ValueError("Photo dimensions exceed Telegram limits")
+
+    body, media_type = encode_multipart_formdata({
+        **target, "caption": caption, "photo": ("research.png", photo, "image/png"),
+    })
+    result = _telegram_receipt(token, chat, "sendPhoto", body, media_type)
+    sizes = result.get("photo")
+    if not isinstance(sizes, list) or not any(
+        isinstance(size, dict) and isinstance(size.get("file_id"), str) and size["file_id"].strip()
+        for size in sizes
+    ):
+        raise RuntimeError("Telegram scheduled delivery missing photo receipt")
+    return {"success": True, "channel": "telegram", "method": "sendPhoto",
+            "message_ids": [str(result["message_id"])], "parts": 1}
+
+
 class TelegramStockDeliveryError(RuntimeError):
     def __init__(self, message: str, message_ids: list[str]) -> None:
         super().__init__(message)
@@ -221,8 +267,7 @@ class TelegramStockDeliveryError(RuntimeError):
 
 
 def telegram_stock_history(history_dir: Path, target: dict[str, str]) -> StockPushHistory:
-    destination = f"{target['chat_id']}:{target.get('message_thread_id', '')}"
-    scope = hashlib.sha256(destination.encode()).hexdigest()[:16]
+    scope = _telegram_scope(target)
     return StockPushHistory(history_dir / f".telegram-stock-history-{scope}.sqlite3")
 
 

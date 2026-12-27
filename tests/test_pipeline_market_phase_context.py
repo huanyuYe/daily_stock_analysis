@@ -111,6 +111,7 @@ def _make_pipeline(*, agent_mode: bool = False, save_context_snapshot: bool = Tr
 class PipelineMarketPhaseContextTestCase(unittest.TestCase):
     def test_jp_kr_analysis_context_uses_daily_fetcher_when_db_context_missing(self):
         pipeline = _make_pipeline()
+        pipeline._resolve_resume_target_date = MagicMock(return_value=date(2026, 6, 18))
         pipeline.db.get_analysis_context.side_effect = [None, None]
         pipeline.db.save_daily_data.return_value = 2
         pipeline.db._analyze_ma_status.return_value = "短期向好"
@@ -148,7 +149,10 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
                 },
             ]
         )
-        pipeline.fetcher_manager.get_daily_data.return_value = (daily_df, "YfinanceFetcher")
+        extra = daily_df.tail(1).assign(date="2026-06-19", close=9999.0)
+        pipeline.fetcher_manager.get_daily_data.return_value = (
+            pd.concat([daily_df, extra], ignore_index=True), "YfinanceFetcher"
+        )
 
         context = pipeline._get_analysis_context_with_market_fallback("7203.T")
 
@@ -160,8 +164,11 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
         self.assertEqual(context["yesterday"]["close"], 2810.0)
         self.assertEqual(context["price_change_ratio"], -0.59)
         self.assertEqual(context["ma_status"], "短期向好")
-        pipeline.fetcher_manager.get_daily_data.assert_called_once_with("7203.T", days=60)
-        pipeline.db.save_daily_data.assert_called_once_with(daily_df, "7203.T", "YfinanceFetcher")
+        pipeline.fetcher_manager.get_daily_data.assert_called_once_with("7203.T", days=60, end_date="2026-06-18")
+        saved, code, source = pipeline.db.save_daily_data.call_args.args
+        pd.testing.assert_frame_equal(saved, daily_df)
+        self.assertEqual((code, source), ("7203.T", "YfinanceFetcher"))
+        pipeline.db.get_analysis_context.assert_called_with("7203.T", target_date=date(2026, 6, 18))
 
     def test_process_single_stock_propagates_current_time_to_analyze_stock(self):
         pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
@@ -639,6 +646,7 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
 
     def test_agent_pack_summary_uses_db_daily_context_after_history_prefetch(self):
         pipeline = _make_pipeline(agent_mode=True, save_context_snapshot=True)
+        pipeline._resolve_resume_target_date = MagicMock(return_value=date(2026, 6, 2))
         pipeline._ensure_agent_history = MagicMock()
         pipeline.db.get_analysis_context.return_value = {
             "code": "600519",
@@ -680,7 +688,7 @@ class PipelineMarketPhaseContextTestCase(unittest.TestCase):
 
         self.assertIsNotNone(result)
         pipeline._ensure_agent_history.assert_called_once_with("600519")
-        pipeline.db.get_analysis_context.assert_called_with("600519")
+        pipeline.db.get_analysis_context.assert_called_with("600519", target_date=date(2026, 6, 2))
 
         run_context = executor.run.call_args.kwargs["context"]
         self.assertIn("日线: available", run_context["analysis_context_pack_summary"])

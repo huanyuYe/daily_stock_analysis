@@ -1977,7 +1977,9 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
     def get_latest_data(
         self, 
         code: str, 
-        days: int = 2
+        days: int = 2,
+        *,
+        target_date: Optional[date] = None,
     ) -> List[StockDaily]:
         """
         获取最近 N 天的数据
@@ -1987,17 +1989,16 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         Args:
             code: 股票代码
             days: 获取天数
+            target_date: 最晚可用日线日期，含当日。缺省时返回数据库最新记录。
             
         Returns:
             StockDaily 对象列表（按日期降序）
         """
         with self.get_session() as session:
-            results = session.execute(
-                select(StockDaily)
-                .where(StockDaily.code == code)
-                .order_by(desc(StockDaily.date))
-                .limit(days)
-            ).scalars().all()
+            statement = select(StockDaily).where(StockDaily.code == code)
+            if target_date is not None:
+                statement = statement.where(StockDaily.date <= target_date)
+            results = session.execute(statement.order_by(desc(StockDaily.date)).limit(days)).scalars().all()
             
             return list(results)
 
@@ -3091,20 +3092,12 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         
         Args:
             code: 股票代码
-            target_date: 目标日期（默认今天）
+            target_date: 最晚可用日线日期，含当日。缺省时返回数据库最新两条。
             
         Returns:
             包含今日数据、昨日对比等信息的字典
         """
-        if target_date is None:
-            target_date = date.today()
-        # 注意：尽管入参提供了 target_date，但当前实现实际使用的是“最新两天数据”（get_latest_data），
-        # 并不会按 target_date 精确取当日/前一交易日的上下文。
-        # 因此若未来需要支持“按历史某天复盘/重算”的可解释性，这里需要调整。
-        # 该行为目前保留（按需求不改逻辑）。
-        
-        # 获取最近2天数据
-        recent_data = self.get_latest_data(code, days=2)
+        recent_data = self.get_latest_data(code, days=2, target_date=target_date)
         
         if not recent_data:
             logger.warning(f"未找到 {code} 的数据")

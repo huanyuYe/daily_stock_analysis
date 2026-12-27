@@ -1,0 +1,19 @@
+[Unit]
+Description=DSA private market research snapshot
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=@DSA_ROOT@/.env
+
+[Service]
+Type=oneshot
+WorkingDirectory=@DSA_ROOT@
+EnvironmentFile=@DSA_ROOT@/.env
+Environment=HOME=%h
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=@DSA_ROOT@/venv/bin/python scripts/run_stock_research.py
+TimeoutStartSec=25min
+Nice=15
+CPUQuota=100%
+MemoryMax=768M
+NoNewPrivileges=true
+UMask=0077

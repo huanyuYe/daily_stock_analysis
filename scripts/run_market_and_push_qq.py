@@ -12,7 +12,7 @@ import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -20,7 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.core.trading_calendar import infer_market_phase
+from src.core.trading_calendar import get_market_now, infer_market_phase
 
 try:
     from scripts.qqbot_active_report import TelegramStockDeliveryError, push_scheduled_stock_report
@@ -204,6 +204,41 @@ def _analysis_environment(
     return env
 
 
+def _phase_skip_reason(profile: MarketAnalysisProfile, phase: object) -> str | None:
+    actual = str(getattr(phase, "value", phase) or "").strip().lower()
+    if actual == "non_trading":
+        return "non_trading_day"
+    if actual in {"lunch_break", "closing_auction"}:
+        actual = "intraday"
+    if actual not in _PHASE_LABELS:
+        return "market_calendar_unavailable"
+    return None if actual == profile.phase else "outside_profile_phase"
+
+
+def _already_delivered(
+    reports_dir: Path, profile: MarketAnalysisProfile, session_date: date
+) -> bool:
+    """Check receipts under the systemd lock, using exchange dates, not host filenames."""
+    for path in reports_dir.glob("report_*.run.json"):
+        modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        if get_market_now(profile.market, modified).date() != session_date:
+            continue
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if manifest.get("profile") != profile.name:
+            continue
+        created = datetime.fromisoformat(manifest["created_at"])
+        if get_market_now(profile.market, created).date() != session_date:
+            continue
+        status = manifest["delivery"]["status"]
+        if status == "delivered":
+            return True
+        if status in {"sending", "failed"}:
+            raise RuntimeError(
+                f"{profile.name} prior delivery requires receipt verification before retry: {path}"
+            )
+    return False
+
+
 def run_and_push(
     profile: MarketAnalysisProfile,
     *,
@@ -222,20 +257,16 @@ def run_and_push(
     if market_phase_loader is None:
         market_phase_loader = infer_market_phase
 
-    calendar_phase = market_phase_loader(profile.market)
-    calendar_phase_value = str(
-        getattr(calendar_phase, "value", calendar_phase) or ""
-    ).strip().lower()
-    if calendar_phase_value in {"non_trading", "unknown", ""}:
+    session_date = get_market_now(profile.market).date()
+    skip_reason = _phase_skip_reason(profile, market_phase_loader(profile.market))
+    if not skip_reason and _already_delivered(reports_dir, profile, session_date):
+        skip_reason = "already_delivered"
+    if skip_reason:
         return {
             "success": True,
             "skipped": True,
             "profile": profile.name,
-            "reason": (
-                "non_trading_day"
-                if calendar_phase_value == "non_trading"
-                else "market_calendar_unavailable"
-            ),
+            "reason": skip_reason,
         }
 
     if portfolio_loader is None:
@@ -327,22 +358,40 @@ def run_and_push(
         parse_error = f"{type(exc).__name__}: {exc}"
     coverage = _build_report_coverage(stock_codes, completed_codes)
     manifest_created_at = datetime.now(timezone.utc).isoformat()
+    incomplete = bool(parse_error or coverage["status"] != "complete")
+    # A long analysis can finish after the open, early close, or trading date.
+    # Keep the archive but never send an expired phase as a current signal.
+    skip_reason = _phase_skip_reason(profile, market_phase_loader(profile.market))
+    if get_market_now(profile.market).date() != session_date:
+        skip_reason = "session_changed"
+    # Persist the in-flight claim before the first network write. A crash after
+    # acceptance but before the final receipt must not trigger a duplicate.
+    delivery_status = {"status": "sending"}
+    if incomplete:
+        delivery_status = {"status": "not_attempted"}
+    elif skip_reason:
+        delivery_status = {"status": "skipped", "reason": skip_reason}
     manifest_path = _write_run_manifest(
         latest,
         profile=profile,
         coverage=coverage,
         upstream_diagnostics=upstream_diagnostics,
         created_at=manifest_created_at,
-        delivery_status={"status": "not_attempted"},
+        delivery_status=delivery_status,
         parse_error=parse_error,
     )
-    if parse_error or coverage["status"] != "complete":
+    if incomplete:
         raise RuntimeError(
             f"{profile.name} aggregate report is incomplete: "
             f"expected={coverage['expected_count']} completed={coverage['completed_count']} "
             f"missing={coverage['missing_codes']} unexpected={coverage['unexpected_codes']}; "
             f"manifest={manifest_path}"
         )
+    if skip_reason:
+        return {
+            "success": True, "skipped": True, "reason": skip_reason,
+            "profile": profile.name, "report": str(latest), "run_manifest": str(manifest_path),
+        }
 
     report_label = f"{profile.market_label} · {profile.phase_label}"
     history_dir = reports_dir

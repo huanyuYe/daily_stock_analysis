@@ -68,7 +68,10 @@ class HistoryLoaderTestCase(unittest.TestCase):
         mock_db.get_data_range.return_value = []
         mock_get_db.return_value = mock_db
 
-        fake_df = pd.DataFrame({"close": [1, 2, 3]})
+        fake_df = pd.DataFrame({
+            "date": ["2026-04-17", "2026-04-18", "2026-04-20", "bad-date"],
+            "close": [1, 2, 3, 4],
+        })
         mock_fm = MagicMock()
         mock_fm.get_daily_data.return_value = (fake_df, "eastmoney")
         mock_get_fm.return_value = mock_fm
@@ -77,7 +80,23 @@ class HistoryLoaderTestCase(unittest.TestCase):
 
         self.assertIsNotNone(df)
         self.assertEqual(source, "eastmoney")
-        mock_fm.get_daily_data.assert_called_once_with("600519", days=60)
+        self.assertEqual(df.close.tolist(), [1, 2])
+        mock_fm.get_daily_data.assert_called_once_with("600519", days=60, end_date="2026-04-18")
+
+    @patch("src.services.history_loader._get_fetcher_manager")
+    @patch("src.storage.get_db")
+    def test_undated_response_is_only_accepted_for_unbounded_manual_request(self, mock_get_db, mock_get_fm):
+        from src.services.history_loader import load_history_df
+
+        mock_get_db.return_value.get_data_range.return_value = []
+        frame = pd.DataFrame({"close": [10]})
+        fetch = mock_get_fm.return_value.get_daily_data
+        fetch.return_value = frame, "manual"
+        self.assertEqual(load_history_df("600519", target_date=date(2026, 4, 18)), (None, "none"))
+        actual, source = load_history_df("600519")
+        self.assertIs(actual, frame)
+        self.assertEqual(source, "manual")
+        fetch.assert_called_with("600519", days=60)
 
     # ------------------------------------------------------------------
     # ContextVar integration
