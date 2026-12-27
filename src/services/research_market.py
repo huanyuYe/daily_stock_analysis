@@ -5,16 +5,13 @@ from __future__ import annotations
 import csv
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
-import hashlib
 import json
 import logging
 import math
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 
 import pandas as pd
@@ -22,36 +19,14 @@ import pandas as pd
 from data_provider.tencent_fetcher import TencentFetcher
 from data_provider.longbridge_cli import LongbridgeDailyCLI
 from src.core.trading_calendar import MARKET_EXCHANGE, get_exchange_calendar, get_market_for_stock
+from src.services.research_candidates import stable_key, valid_code
+from src.utils.private_files import write_atomic
 
 BENCHMARK = {"cn": "510300", "hk": "HK02800", "us": "SPY"}
 FIELDS = ["open", "high", "low", "close", "volume"]
 _RAW_FIELDS = ["raw_high", "raw_low", "raw_close"]
 _WARMUP = 61  # 60 session returns
 logger = logging.getLogger(__name__)
-
-
-def write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".pending-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
-
-
-def stable_key(seed: str, code: str) -> float:
-    # Independent of Python hash randomization, input ordering and worker count.
-    raw = hashlib.sha256(f"{seed}|{code}".encode()).digest()
-    return (int.from_bytes(raw[:6], "big") + 1) / (2**48 + 1)
-
-
-def valid_code(code: str, market: str) -> bool:
-    patterns = {"cn": r"[0-9]{6}", "hk": r"HK[0-9]{5}", "us": r"[A-Z][A-Z0-9.-]{0,10}"}
-    return market in patterns and bool(re.fullmatch(patterns[market], code))
 
 
 def cn_snapshot(day: str, cache: Path) -> dict:

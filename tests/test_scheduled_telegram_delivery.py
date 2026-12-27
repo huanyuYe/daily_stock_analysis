@@ -6,6 +6,7 @@ import json
 import os
 import struct
 import subprocess
+import sys
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
@@ -14,6 +15,7 @@ import pytest
 from scripts.qqbot_active_report import (
     push_content, send_telegram_photo, telegram_delivery_scope, telegram_stock_history,
 )
+from src.scheduled_telegram import ScheduledTelegram, send_telegram_html
 
 
 PNG = base64.b64decode(
@@ -45,8 +47,70 @@ def success(client, *, document_bytes=None):
     return res
 
 
+def test_transport_imports_without_any_notification_or_market_runtime():
+    subprocess.run(
+        [sys.executable, "-S", "-c",
+         "import sys, src.scheduled_telegram; "
+         "assert not {'src.config', 'data_provider', 'scripts.qqbot_active_report'} & sys.modules.keys()"],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("reply_to", [None, 1234])
+def test_html_dispatch_preserves_links_and_can_reply_in_private_topic(reply_to):
+    html = '<b>跟进</b>\n<a href="https://example.org/update">新进展 &amp; 原文</a>'
+    with env(), patch.dict(os.environ, {"TELEGRAM_MESSAGE_THREAD_ID": "18"}), \
+            patch("http.client.HTTPSConnection") as client:
+        success(client)
+        assert send_telegram_html(html, reply_to=reply_to) == 7
+        request = client.return_value.request
+        request.assert_called_once()
+        assert request.call_args.args == ("POST", "/bottest-only/sendMessage")
+        params = parse_qs(request.call_args.kwargs["body"].decode())
+        assert params["text"] == [html] and params["parse_mode"] == ["HTML"]
+        assert params["chat_id"] == ["42"] and params["message_thread_id"] == ["18"]
+        assert json.loads(params["link_preview_options"][0]) == {"is_disabled": True}
+        if reply_to is None:
+            assert "reply_parameters" not in params
+        else:
+            assert json.loads(params["reply_parameters"][0]) == {
+                "message_id": reply_to, "allow_sending_without_reply": True,
+            }
+
+
+def test_bound_target_is_stable_for_the_entire_delivery():
+    with env(), patch("http.client.HTTPSConnection") as client:
+        success(client)
+        telegram = ScheduledTelegram()
+        telegram.target["chat_id"] = "54"
+        with patch.dict(os.environ, {"TELEGRAM_CHAT_ID": "99"}):
+            assert telegram.send_html("📈" * 2048) == 7
+        req = client.return_value.request
+        assert parse_qs(req.call_args.kwargs["body"].decode())["chat_id"] == ["42"]
+
+
+def test_invalid_html_does_not_send_or_get_converted_to_an_attachment():
+    with env(), patch("http.client.HTTPSConnection") as client:
+        for text in (" ", "📈" * 2048 + "股"):
+            with pytest.raises(ValueError, match="4096"):
+                send_telegram_html(text)
+        for invalid_id in (False, True, "123", 0, -1, 4.5):
+            with pytest.raises(ValueError, match="reply_to"):
+                send_telegram_html("跟进", reply_to=invalid_id)
+        client.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_id", [None, True, 0, -1, "42"])
+def test_bad_html_receipt_is_not_retried(invalid_id):
+    with env(), patch("http.client.HTTPSConnection") as client:
+        client.return_value.getresponse.return_value = receipt(invalid_id)
+        with pytest.raises(RuntimeError, match="receipt"):
+            send_telegram_html("跟进", reply_to=7)
+        client.return_value.request.assert_called_once()
+
+
 def test_text_private_receipt_and_no_qq_call():
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client, \
+    with env(), patch("http.client.HTTPSConnection") as client, \
             patch("scripts.qqbot_active_report.get_access_token") as qq:
         success(client)
         result = push_content("早间消息 🐼")
@@ -60,7 +124,7 @@ def test_text_private_receipt_and_no_qq_call():
 @pytest.mark.parametrize("topic", ["", "18"])
 def test_inline_photo_uses_private_history_scope_without_recording_delivery(topic, tmp_path):
     with env(), patch.dict(os.environ, {"TELEGRAM_MESSAGE_THREAD_ID": topic}), \
-            patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+            patch("http.client.HTTPSConnection") as client:
         target = {"chat_id": "42", "message_thread_id": topic}
         scope = hashlib.sha256(f"42:{topic}".encode()).hexdigest()[:16]
         assert telegram_delivery_scope() == scope
@@ -89,16 +153,18 @@ def test_inline_photo_uses_private_history_scope_without_recording_delivery(topi
 @pytest.mark.parametrize("channel,chat", [("disabled", "42"), ("qq", "42"), ("telegram", "-1"), ("telegram", "")])
 def test_research_scope_and_photo_require_private_telegram(channel, chat):
     with env(channel), patch.dict(os.environ, {"TELEGRAM_CHAT_ID": chat}), \
-            patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+            patch("http.client.HTTPSConnection") as client:
         with pytest.raises(RuntimeError):
             telegram_delivery_scope()
         with pytest.raises(RuntimeError):
             send_telegram_photo(PNG, "研究")
+        with pytest.raises(RuntimeError):
+            send_telegram_html("跟进")
         client.assert_not_called()
 
 
 def test_photo_validation_precedes_any_network_write():
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+    with env(), patch("http.client.HTTPSConnection") as client:
         for caption in ("  ", "📈" * 512 + "股"):
             with pytest.raises(ValueError, match="caption"):
                 send_telegram_photo(PNG, caption)
@@ -113,7 +179,7 @@ def test_photo_validation_precedes_any_network_write():
 
 @pytest.mark.parametrize("sizes", [None, [], [{"file_id": ""}], {"file_id": "not-a-list"}, [{}]])
 def test_photo_requires_a_media_receipt(sizes):
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+    with env(), patch("http.client.HTTPSConnection") as client:
         response = success(client)
         reply = json.loads(response.read.return_value)
         reply["result"]["photo"] = sizes
@@ -124,7 +190,7 @@ def test_photo_requires_a_media_receipt(sizes):
 
 
 def test_photo_does_not_retry_or_leak_a_failed_request():
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+    with env(), patch("http.client.HTTPSConnection") as client:
         client.return_value.getresponse.side_effect = TimeoutError(".../bottest-only/sendPhoto")
         with pytest.raises(RuntimeError, match="verify receipt") as exc:
             send_telegram_photo(PNG, "研究")
@@ -134,7 +200,7 @@ def test_photo_does_not_retry_or_leak_a_failed_request():
 
 def test_long_report_keeps_its_entire_utf8_payload_and_sends_once():
     content = "股📈" * 1400 + "结尾"
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+    with env(), patch("http.client.HTTPSConnection") as client:
         success(client, document_bytes=len(content.encode()))
         result = push_content(content)
         req = client.return_value.request
@@ -150,7 +216,7 @@ def test_long_report_keeps_its_entire_utf8_payload_and_sends_once():
     {"ok": True, "result": {"message_id": 7, "chat": {"id": 42, "type": "group"}}},
 ])
 def test_unconfirmed_receipt_is_an_error(payload):
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+    with env(), patch("http.client.HTTPSConnection") as client:
         response = success(client)
         response.read.return_value = json.dumps(payload).encode()
         with pytest.raises(RuntimeError, match="receipt"):
@@ -158,7 +224,7 @@ def test_unconfirmed_receipt_is_an_error(payload):
 
 
 def test_pending_receipt_does_not_leak_request_url_or_send_twice():
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+    with env(), patch("http.client.HTTPSConnection") as client:
         client.return_value.getresponse.side_effect = OSError(".../bottest-only/sendMessage")
         with pytest.raises(RuntimeError, match="verify receipt") as exc:
             push_content("report")
@@ -167,7 +233,7 @@ def test_pending_receipt_does_not_leak_request_url_or_send_twice():
 
 
 def test_disabled_skips_delivery_and_missing_or_unknown_routing_fails_closed():
-    with env("disabled"), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client, \
+    with env("disabled"), patch("http.client.HTTPSConnection") as client, \
             patch("scripts.qqbot_active_report.get_access_token") as qq:
         status = push_content("report")
         assert status["status"] == "skipped" and status["success"] is False
@@ -191,7 +257,7 @@ def test_scheduled_market_manifest_describes_the_actual_delivery(tmp_path, chann
         (output / "report_20260731.md").write_text(_foreign_report("AAPL"), encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, "", "")
 
-    with env(channel), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client, \
+    with env(channel), patch("http.client.HTTPSConnection") as client, \
             patch("scripts.qqbot_active_report.time.sleep"):
         client.return_value.getresponse.side_effect = [receipt(7), receipt(8)]
         result = run_and_push(
@@ -222,7 +288,7 @@ def test_scheduled_stock_messages_keep_full_archive_on_disk(tmp_path, market, co
         (output / "report_20260731.md").write_bytes(report.encode("utf-8"))
         return subprocess.CompletedProcess(command, 0, "", "")
 
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client, \
+    with env(), patch("http.client.HTTPSConnection") as client, \
             patch("scripts.qqbot_active_report.time.sleep"):
         client.return_value.getresponse.side_effect = [receipt(7), receipt(8)]
         if market == "cn":
@@ -252,7 +318,7 @@ def test_scheduled_stock_messages_keep_full_archive_on_disk(tmp_path, market, co
 
 @pytest.mark.parametrize("observed_size", [None, 1])
 def test_long_report_requires_a_matching_document_receipt(observed_size):
-    with env(), patch("scripts.qqbot_active_report.http.client.HTTPSConnection") as client:
+    with env(), patch("http.client.HTTPSConnection") as client:
         success(client, document_bytes=observed_size)
         with pytest.raises(RuntimeError, match="document"):
             push_content("x" * 5000)

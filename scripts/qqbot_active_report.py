@@ -5,21 +5,30 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import http.client
 import json
 import os
-import struct
 import sys
 import time
 import urllib.error
 import urllib.request
-import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from src import scheduled_telegram
+
+# Older scheduled jobs import these names from this entry point.
+_scheduled_channel = scheduled_telegram.scheduled_channel
+_telegram_target = scheduled_telegram._telegram_target
+_scheduled_telegram_target = scheduled_telegram._scheduled_telegram_target
+_telegram_scope = scheduled_telegram.telegram_scope
+_telegram_receipt = scheduled_telegram._telegram_receipt
+_push_telegram_report = scheduled_telegram.send_telegram_report
+send_telegram_photo = scheduled_telegram.send_telegram_photo
+telegram_delivery_scope = scheduled_telegram.telegram_delivery_scope
 
 try:
     from scripts.qqbot_passive_report import (
@@ -130,136 +139,6 @@ def send_group_message(
     )
 
 
-def _telegram_target() -> tuple[str, str, dict[str, str]]:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat.isascii() or not chat.isdigit() or int(chat) <= 0:
-        raise RuntimeError("Telegram scheduled delivery requires a bot token and a numeric private chat ID")
-    params = {"chat_id": chat}
-    topic = os.getenv("TELEGRAM_MESSAGE_THREAD_ID", "").strip()
-    if topic:
-        params["message_thread_id"] = topic
-    return token, chat, params
-
-
-def _telegram_receipt(
-    token: str, chat: str, method: str, body: bytes, media_type: str
-) -> dict[str, Any]:
-    connection = http.client.HTTPSConnection("api.telegram.org", timeout=30)
-    try:
-        # A network failure after writing the request has an ambiguous outcome.
-        connection.request("POST", f"/bot{token}/{method}", body=body,
-                           headers={"Content-Type": media_type})
-        response = connection.getresponse()
-        if response.status != 200:
-            raise RuntimeError(f"Telegram scheduled delivery rejected (HTTP {response.status})")
-        reply = json.loads(response.read())
-    except (OSError, ValueError, http.client.HTTPException):
-        raise RuntimeError("Telegram scheduled delivery could not verify receipt") from None
-    finally:
-        connection.close()
-    result = reply.get("result") if isinstance(reply, dict) and reply.get("ok") is True else None
-    if not isinstance(result, dict):
-        raise RuntimeError("Telegram scheduled delivery missing message receipt")
-    message_id = result.get("message_id")
-    target = result.get("chat") or {}
-    if (not isinstance(target, dict) or str(target.get("id")) != chat
-            or target.get("type") != "private" or type(message_id) is not int or message_id <= 0):
-        raise RuntimeError("Telegram scheduled delivery returned an unexpected receipt")
-    return result
-
-
-def _push_telegram_report(content: str) -> dict[str, Any]:
-    """Deliver a non-stock message through the scheduled private chat."""
-    token, chat, params = _telegram_target()
-    if not content.strip():
-        raise ValueError("Cannot deliver an empty report")
-
-    # Telegram counts message text in UTF-16 code units. Preserve the full
-    # original report in one attachment when a message would need splitting.
-    utf16 = content.encode("utf-16-le")
-    if len(utf16) <= 4096 * 2:
-        method = "sendMessage"
-        params["text"] = content
-        params["link_preview_options"] = '{"is_disabled":true}'
-        body = urllib.parse.urlencode(params).encode()
-        media_type = "application/x-www-form-urlencoded"
-    else:
-        from urllib3.filepost import encode_multipart_formdata
-
-        method = "sendDocument"
-        params["caption"] = utf16[:1000 * 2].decode("utf-16-le", errors="ignore") + "…"
-        body, media_type = encode_multipart_formdata({
-            **params,
-            "document": ("DSA-report.md", content.encode("utf-8"), "text/markdown"),
-        })
-    result = _telegram_receipt(token, chat, method, body, media_type)
-    receipt = {"success": True, "channel": "telegram", "parts": 1, "characters": len(content),
-               "method": method, "message_ids": [str(result["message_id"])]}
-    if method == "sendDocument":
-        document = result.get("document")
-        if not isinstance(document, dict) or not document.get("file_id"):
-            raise RuntimeError("Telegram scheduled delivery missing document receipt")
-        size = document.get("file_size")
-        if size is not None:
-            if size != len(content.encode("utf-8")):
-                raise RuntimeError("Telegram scheduled delivery returned an unexpected document size")
-            receipt["document_bytes"] = size
-    return receipt
-
-
-def _scheduled_channel() -> str:
-    channel = os.getenv("DSA_SCHEDULED_REPORT_CHANNEL", "qq").strip().lower()
-    if channel not in ("qq", "telegram", "disabled"):
-        raise RuntimeError("Unknown scheduled report channel")
-    return channel
-
-
-def _scheduled_telegram_target() -> tuple[str, str, dict[str, str]]:
-    if _scheduled_channel() != "telegram":
-        raise RuntimeError("Telegram private delivery requires the scheduled Telegram channel")
-    return _telegram_target()
-
-
-def _telegram_scope(target: dict[str, str]) -> str:
-    destination = f"{target['chat_id']}:{target.get('message_thread_id', '')}"
-    return hashlib.sha256(destination.encode()).hexdigest()[:16]
-
-
-def telegram_delivery_scope() -> str:
-    """Return the private destination's existing history namespace without opening a ledger."""
-    _, _, target = _scheduled_telegram_target()
-    return _telegram_scope(target)
-
-
-def send_telegram_photo(photo: bytes, caption: str) -> dict[str, Any]:
-    """Upload one inline PNG with a plain caption. Never retry an unconfirmed send."""
-    from urllib3.filepost import encode_multipart_formdata
-
-    token, chat, target = _scheduled_telegram_target()
-    if not caption.strip() or len(caption.encode("utf-16-le")) > 1024 * 2:
-        raise ValueError("Telegram caption must contain 1 to 1024 UTF-16 units")
-    if (len(photo) < 33 or len(photo) > 10 * 1024 * 1024
-            or not photo.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")):
-        raise ValueError("Expected a PNG photo up to 10 MB")
-    width, height = struct.unpack_from(">II", photo, 16)
-    if not min(width, height) or width + height > 10000 or max(width, height) > 20 * min(width, height):
-        raise ValueError("Photo dimensions exceed Telegram limits")
-
-    body, media_type = encode_multipart_formdata({
-        **target, "caption": caption, "photo": ("research.png", photo, "image/png"),
-    })
-    result = _telegram_receipt(token, chat, "sendPhoto", body, media_type)
-    sizes = result.get("photo")
-    if not isinstance(sizes, list) or not any(
-        isinstance(size, dict) and isinstance(size.get("file_id"), str) and size["file_id"].strip()
-        for size in sizes
-    ):
-        raise RuntimeError("Telegram scheduled delivery missing photo receipt")
-    return {"success": True, "channel": "telegram", "method": "sendPhoto",
-            "message_ids": [str(result["message_id"])], "parts": 1}
-
-
 class TelegramStockDeliveryError(RuntimeError):
     def __init__(self, message: str, message_ids: list[str]) -> None:
         super().__init__(message)
@@ -279,11 +158,11 @@ def stock_delivery_key(report_path: Path, content: str) -> str:
 def _push_telegram_stock_report(
     report_path: Path, *, market: str, history_dir: Path, report_label: str | None
 ) -> dict[str, Any]:
-    token, chat, target = _telegram_target()
+    telegram = scheduled_telegram.ScheduledTelegram()
     content = report_path.read_text(encoding="utf-8")
     digests = parse_stock_digests(content)
     key = stock_delivery_key(report_path, content)
-    history = telegram_stock_history(history_dir, target)
+    history = telegram_stock_history(history_dir, telegram.target)
     reasons = history.detail_reasons(market, digests, delivery_key=key)
     messages = render_stock_messages(
         digests, reasons, report_name=report_path.name, report_label=report_label
@@ -293,15 +172,8 @@ def _push_telegram_stock_report(
         for message in messages:
             if message_ids:
                 time.sleep(1.05)
-            body = urllib.parse.urlencode({
-                **target, "text": message, "parse_mode": "HTML",
-                "link_preview_options": '{"is_disabled":true}',
-            }).encode()
-            receipt = _telegram_receipt(
-                token, chat, "sendMessage", body, "application/x-www-form-urlencoded"
-            )
-            message_ids.append(str(receipt["message_id"]))
-    except RuntimeError as exc:
+            message_ids.append(str(telegram.send_html(message)))
+    except (RuntimeError, ValueError) as exc:
         raise TelegramStockDeliveryError(str(exc), message_ids) from exc
     try:
         history.record_delivery(market, key, digests)

@@ -4,6 +4,7 @@ from datetime import datetime
 from io import BytesIO
 from unittest.mock import Mock
 import json
+import subprocess
 import sys
 
 from PIL import Image, ImageFont
@@ -14,6 +15,16 @@ from src.services import research_telegram as chart
 
 
 NOW = datetime.fromisoformat("2026-12-26T18:50:00+08:00")
+
+
+def test_preview_entry_does_not_import_other_commands_or_data_providers():
+    subprocess.run(
+        [sys.executable, "-c",
+         "import sys, scripts.push_stock_research; "
+         "assert not {'data_provider', 'scripts.sync_stock_research', 'scripts.qqbot_active_report', "
+         "'src.services.research_market', 'src.config'} & sys.modules.keys()"],
+        check=True,
+    )
 
 
 @pytest.fixture

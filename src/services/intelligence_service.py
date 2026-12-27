@@ -4,23 +4,20 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import logging
 import re
-import socket
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
-from xml.etree import ElementTree as ET
-
-import requests
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from sqlalchemy.exc import IntegrityError
 
 from src.config import Config, get_config
+from src.intelligence.feeds import iter_feed
+from src.intelligence.http import FeedError, fetch_bytes, public_address
 from src.repositories.intelligence_repo import IntelligenceRepository
 from src.storage import IntelligenceSource, INTELLIGENCE_ITEM_NULL_SCOPE_VALUE
 from src.services.run_diagnostics import sanitize_diagnostic_text
@@ -29,13 +26,7 @@ logger = logging.getLogger(__name__)
 _ALLOWED_SOURCE_TYPES = {"rss", "atom", "newsnow"}
 _ALLOWED_SCOPE_TYPES = {"symbol", "market", "sector"}
 _ALLOWED_MARKETS = {"cn", "hk", "us", "jp", "kr", "tw", "global"}
-_PRIVATE_HOSTNAMES = {"localhost", "localhost.localdomain"}
-_MAX_FEED_BYTES = 2 * 1024 * 1024
-_MAX_FEED_REDIRECTS = 5
 _UPSTREAM_FETCH_FAILURE_MESSAGE = "fetch failed: upstream request failed"
-_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
-_DISABLE_REQUEST_PROXIES = {"http": None, "https": None}
-_DNS_GUARD_LOCK = threading.Lock()
 _AUTO_FETCH_MIN_INTERVAL_SECONDS = 60 * 60
 _BUILTIN_SOURCE_TEMPLATES = [
     {
@@ -427,223 +418,49 @@ class IntelligenceService:
             "description": description,
         }
 
-    def _validate_url(self, raw_url: str, *, allow_no_url: bool = False) -> None:
+    @staticmethod
+    def _validate_url(raw_url: str, *, allow_no_url: bool = False) -> None:
         if allow_no_url and raw_url.startswith("no-url:intel:"):
             return
-        parsed = urlparse(raw_url)
-        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-            raise IntelligenceServiceError("source url must be an absolute http(s) URL")
-        if parsed.username or parsed.password:
-            raise IntelligenceServiceError("source url must not contain credentials")
-        hostname = (parsed.hostname or "").strip().lower().rstrip(".")
-        if not hostname:
-            raise IntelligenceServiceError("source url host is required")
-        if hostname in _PRIVATE_HOSTNAMES or hostname.endswith(".local"):
-            raise IntelligenceServiceError("source url host is not allowed")
-        has_public_address = False
         try:
-            ip = ipaddress.ip_address(hostname)
-        except ValueError:
-            ip = None
-        if ip is not None:
-            if self._is_blocked_ip(ip):
-                raise IntelligenceServiceError("source url must not target private or local network addresses")
-            return
-        try:
-            addr_infos = socket.getaddrinfo(hostname, None)
-        except OSError as exc:
-            raise IntelligenceServiceError(f"source url host DNS resolution failed: {hostname}") from exc
-        if not addr_infos:
-            raise IntelligenceServiceError(f"source url host DNS resolution failed: {hostname}")
-        for info in addr_infos:
-            try:
-                ip = ipaddress.ip_address(info[4][0])
-            except (IndexError, ValueError):
-                continue
-            if self._is_blocked_ip(ip):
-                raise IntelligenceServiceError("source url must not target private or local network addresses")
-            has_public_address = True
-        if not has_public_address:
-            raise IntelligenceServiceError(f"source url host DNS resolution failed: {hostname}")
-
-    @staticmethod
-    def _is_blocked_ip(ip: ipaddress._BaseAddress) -> bool:
-        return (
-            not ip.is_global
-            or ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-        )
+            public_address(raw_url)
+        except FeedError as exc:
+            raise IntelligenceServiceError(str(exc)) from exc
 
     def _fetch_feed_entries(self, fields: Dict[str, Any], *, limit: int) -> List[FeedEntry]:
-        if fields["source_type"] == "newsnow":
-            return self._fetch_newsnow_entries(fields, limit=limit)
-
+        newsnow = fields["source_type"] == "newsnow"
         timeout = max(1, min(float(self.config.news_intel_fetch_timeout_sec), 30.0))
-        headers = {"User-Agent": "daily-stock-analysis-intel/1.0"}
-        self._validate_url(fields["url"])
-        request_url = fields["url"]
-        response = None
+        headers = None
+        if newsnow:
+            headers = {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 daily-stock-analysis-intel/1.0"
+                ),
+                "Accept": "application/json",
+            }
         try:
-            for _ in range(_MAX_FEED_REDIRECTS + 1):
-                response = self._get_with_validated_dns(
-                    request_url,
-                    timeout=timeout,
-                    headers=headers,
-                    allow_redirects=False,
-                    stream=True,
-                )
-                status_code = int(getattr(response, "status_code", 200))
-                if status_code in _REDIRECT_STATUS_CODES:
-                    location = getattr(response, "headers", {}).get("Location")
-                    if not location:
-                        raise IntelligenceServiceError("feed redirect missing Location header")
-                    response.close()
-                    request_url = urljoin(request_url, location)
-                    self._validate_url(request_url)
-                    continue
-                response.raise_for_status()
-                break
-            else:
-                raise IntelligenceServiceError(f"feed redirect chain exceeds {_MAX_FEED_REDIRECTS}")
-
-            self._validate_url(response.url or request_url)
-
-            if hasattr(response, "iter_content") and callable(response.iter_content):
-                chunks = []
-                total = 0
-                for chunk in response.iter_content(chunk_size=8192):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > _MAX_FEED_BYTES:
-                        raise IntelligenceServiceError("feed response is too large")
-                    chunks.append(chunk)
-                content = b"".join(chunks)
-            else:
-                content = response.content[: _MAX_FEED_BYTES + 1]
-                if len(content) > _MAX_FEED_BYTES:
-                    raise IntelligenceServiceError("feed response is too large")
+            content = fetch_bytes(fields["url"], timeout=timeout, headers=headers, redirects=0 if newsnow else 5)
+        except (FeedError, RuntimeError) as exc:
+            raise IntelligenceServiceError(_UPSTREAM_FETCH_FAILURE_MESSAGE) from exc
+        if not newsnow:
             return self._parse_feed(content, source_name=fields["name"], limit=limit)
-        except IntelligenceServiceError:
-            raise
-        except Exception as exc:
-            raise IntelligenceServiceError(_UPSTREAM_FETCH_FAILURE_MESSAGE) from exc
-        finally:
-            if response is not None:
-                response.close()
-
-    def _fetch_newsnow_entries(self, fields: Dict[str, Any], *, limit: int) -> List[FeedEntry]:
-        timeout = max(1, min(float(self.config.news_intel_fetch_timeout_sec), 30.0))
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 daily-stock-analysis-intel/1.0"
-            ),
-            "Accept": "application/json",
-        }
-        self._validate_url(fields["url"])
-        response = None
         try:
-            response = self._get_with_validated_dns(
-                fields["url"],
-                timeout=timeout,
-                headers=headers,
-                allow_redirects=False,
-                stream=True,
-            )
-            status_code = int(getattr(response, "status_code", 200))
-            if status_code in _REDIRECT_STATUS_CODES:
-                raise IntelligenceServiceError("NewsNow API redirects are not followed")
-            response.raise_for_status()
-            self._validate_url(response.url or fields["url"])
-
-            content = self._read_limited_response(response)
-            try:
-                payload = json.loads(content.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise IntelligenceServiceError(f"invalid NewsNow JSON response: {exc}") from exc
-            return self._parse_newsnow_payload(payload, source_name=fields["name"], limit=limit)
-        except IntelligenceServiceError:
-            raise
-        except Exception as exc:
-            raise IntelligenceServiceError(_UPSTREAM_FETCH_FAILURE_MESSAGE) from exc
-        finally:
-            if response is not None:
-                response.close()
-
-    def _read_limited_response(self, response: requests.Response) -> bytes:
-        if hasattr(response, "iter_content") and callable(response.iter_content):
-            chunks = []
-            total = 0
-            for chunk in response.iter_content(chunk_size=8192):
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > _MAX_FEED_BYTES:
-                    raise IntelligenceServiceError("feed response is too large")
-                chunks.append(chunk)
-            return b"".join(chunks)
-        content = response.content[: _MAX_FEED_BYTES + 1]
-        if len(content) > _MAX_FEED_BYTES:
-            raise IntelligenceServiceError("feed response is too large")
-        return content
-
-    def _get_with_validated_dns(self, raw_url: str, **kwargs: Any) -> requests.Response:
-        parsed = urlparse(raw_url)
-        target_hostname = self._normalize_hostname(parsed.hostname)
-        original_getaddrinfo = socket.getaddrinfo
-
-        def guarded_getaddrinfo(host: Any, port: Any, *args: Any, **inner_kwargs: Any) -> Any:
-            addrinfos = original_getaddrinfo(host, port, *args, **inner_kwargs)
-            if self._normalize_hostname(host) == target_hostname:
-                self._validate_addrinfos(addrinfos)
-            return addrinfos
-
-        with _DNS_GUARD_LOCK:
-            socket.getaddrinfo = guarded_getaddrinfo
-            try:
-                request_kwargs = dict(kwargs)
-                request_kwargs.setdefault("proxies", _DISABLE_REQUEST_PROXIES)
-                return requests.get(raw_url, **request_kwargs)
-            finally:
-                socket.getaddrinfo = original_getaddrinfo
-
-    @staticmethod
-    def _normalize_hostname(hostname: Any) -> str:
-        if isinstance(hostname, bytes):
-            hostname = hostname.decode("ascii", errors="ignore")
-        normalized = str(hostname or "").strip().lower().rstrip(".")
-        try:
-            return normalized.encode("idna").decode("ascii")
-        except UnicodeError:
-            return normalized
-
-    @staticmethod
-    def _validate_addrinfos(addr_infos: Any) -> None:
-        for info in addr_infos or []:
-            try:
-                ip = ipaddress.ip_address(info[4][0])
-            except (IndexError, TypeError, ValueError):
-                continue
-            if IntelligenceService._is_blocked_ip(ip):
-                raise IntelligenceServiceError("source url must not target private or local network addresses")
+            payload = json.loads(content.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise IntelligenceServiceError("invalid NewsNow JSON response") from exc
+        return self._parse_newsnow_payload(payload, source_name=fields["name"], limit=limit)
 
     def _parse_feed(self, content: bytes, *, source_name: str, limit: int) -> List[FeedEntry]:
+        entries = []
         try:
-            root = ET.fromstring(content)
-        except ET.ParseError as exc:
-            raise IntelligenceServiceError(f"invalid RSS/Atom feed: {exc}") from exc
-        tag = self._strip_ns(root.tag).lower()
-        if tag == "rss":
-            nodes = root.findall("./channel/item")
-            return [entry for entry in (self._parse_rss_item(node, source_name) for node in nodes[:limit]) if entry]
-        if tag == "feed":
-            nodes = root.findall("./{*}entry") or root.findall("./entry")
-            return [entry for entry in (self._parse_atom_entry(node, source_name) for node in nodes[:limit]) if entry]
-        raise IntelligenceServiceError("unsupported feed format; expected RSS or Atom")
+            for title, summary, url, stamp in iter_feed(content, limit):
+                entry = self._build_entry(title, summary, url, source_name, self._parse_datetime(stamp))
+                if entry:
+                    entries.append(entry)
+        except ValueError as exc:
+            raise IntelligenceServiceError("invalid RSS/Atom feed") from exc
+        return entries
 
     def _parse_newsnow_payload(self, payload: Any, *, source_name: str, limit: int) -> List[FeedEntry]:
         if not isinstance(payload, dict):
@@ -665,29 +482,6 @@ class IntelligenceService:
                 self._parse_datetime_or_timestamp(published_raw),
             ))
         return [entry for entry in entries if entry]
-
-    def _parse_rss_item(self, node: ET.Element, source_name: str) -> Optional[FeedEntry]:
-        return self._build_entry(
-            self._text(node, "title"),
-            self._text(node, "description") or self._text(node, "summary"),
-            self._text(node, "link"),
-            source_name,
-            self._parse_datetime(self._text(node, "pubDate") or self._text(node, "published")),
-        )
-
-    def _parse_atom_entry(self, node: ET.Element, source_name: str) -> Optional[FeedEntry]:
-        url = ""
-        for link in node.findall("./{*}link") or node.findall("./link"):
-            if (link.attrib.get("rel") or "alternate").lower() == "alternate" and link.attrib.get("href"):
-                url = link.attrib["href"].strip()
-                break
-        return self._build_entry(
-            self._text(node, "title"),
-            self._text(node, "summary") or self._text(node, "content"),
-            url,
-            source_name,
-            self._parse_datetime(self._text(node, "published") or self._text(node, "updated")),
-        )
 
     def _build_entry(self, title: str, summary: str, url: str, source_name: str, published_at: Optional[datetime]) -> Optional[FeedEntry]:
         title = self._clean_text(title)[:300]
@@ -792,17 +586,6 @@ class IntelligenceService:
     @staticmethod
     def _sanitize_error(exc: Exception) -> str:
         return sanitize_diagnostic_text(str(exc), max_length=500) or "internal intelligence service error"
-
-    @staticmethod
-    def _strip_ns(tag: str) -> str:
-        return tag.rsplit("}", 1)[-1] if "}" in tag else tag
-
-    @classmethod
-    def _text(cls, node: ET.Element, name: str) -> str:
-        found = node.find(f"./{{*}}{name}")
-        if found is None:
-            found = node.find(f"./{name}")
-        return "" if found is None or found.text is None else found.text.strip()
 
     @staticmethod
     def _clean_text(value: str) -> str:

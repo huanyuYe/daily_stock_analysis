@@ -1,0 +1,13 @@
+[Unit]
+Description=DSA market and AI bulletins in Beijing time
+
+[Timer]
+OnCalendar=*-*-* 07:45:00 Asia/Shanghai
+OnCalendar=*-*-* 12:15:00 Asia/Shanghai
+OnCalendar=*-*-* 20:30:00 Asia/Shanghai
+Unit=daily-stock-analysis-intelligence@digest.service
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

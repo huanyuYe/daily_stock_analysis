@@ -1,0 +1,147 @@
+"""Offline coverage of production source contracts and public link boundaries."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from src.intelligence import sources
+from src.intelligence.feeds import canonical_url, iter_feed
+from src.intelligence.http import FeedError
+from src.intelligence.models import BEIJING
+
+CATALOG = json.loads((Path(__file__).parents[1] / "config/intelligence_sources.json").read_text(encoding="utf-8"))
+
+
+def test_feed_namespaces_guids_and_limit():
+    payload = b"""<rss xmlns="urn:default" xmlns:dc="urn:dc" xmlns:content="urn:content"><channel>
+        <item><title>First</title><guid>https://example.net/news#first</guid>
+        <description>short</description><dc:date>2026-02-03T04:05:06Z</dc:date>
+        <content:encoded><![CDATA[<p>long</p>]]></content:encoded></item>
+        <item><title>Second</title><guid isPermaLink="false">https://example.net/id</guid></item>
+        <item><title>Excluded</title></item></channel></rss>"""
+    assert list(iter_feed(payload, 2)) == [
+        ("First", "<p>long</p>", "https://example.net/news#first", "2026-02-03T04:05:06Z"),
+        ("Second", "", "", ""),
+    ]
+
+
+def test_atom_dates_are_distinct_and_status_can_prefer_updated():
+    payload = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <title>Version A</title><published>2026-03-02T08:11:00Z</published>
+        <updated>2026-03-02T23:10:00Z</updated><link rel="self" href="https://example.net/self"/>
+        <link href="https://example.net/release"/><content><p>notes</p></content></entry></feed>"""
+    assert list(iter_feed(payload, 1)) == [("Version A", "notes", "https://example.net/release", "2026-03-02T08:11:00Z")]
+    assert next(iter_feed(payload, 1, prefer_updated=True))[-1] == "2026-03-02T23:10:00Z"
+
+
+@pytest.mark.parametrize("payload", [
+    b"<html>not a feed</html>", b"<rss>", b'<!DOCTYPE rss [<!ENTITY f "dtd">]><rss>&f;</rss>',
+])
+def test_reject_non_feed_markup(payload):
+    with pytest.raises(ValueError):
+        list(iter_feed(payload, 10))
+
+
+@pytest.mark.parametrize("url", [
+    "javascript:alert(1)", "http://example.net/headline", "https://127.0.0.1/news", "https://x.local/",
+    "https://a:b@example.net/", "https://example.net:8080/", "https://a.b/%22?token=oops",
+    "https://example.net/?s%65cret=oops", "https://example.net/#access_token=oops",
+    "https://example.net/?key=oops", "https://example.net/#access_token%3Dvalue",
+    "https://example.net/?id=" + "x" * 625,
+])
+def test_bad_links_never_become_article_urls(url):
+    assert canonical_url(url) == ""
+
+
+def test_feed_omits_missing_time_zone_repeated_and_untrusted_links(monkeypatch):
+    payload = """<rss><channel>
+        <item><link>https://example.net/a?utm_campaign=xyz&amp;item=a%2Fb#v</link>
+        <pubDate>Thu, 03 Dec 2026 19:15:00 GMT</pubDate><description>&lt;b&gt;标题&lt;/b&gt; &#x202E; 1</description></item>
+        <item><link>/a?item=a%2Fb#v</link><title>duplicate</title><pubDate>2026-12-03T20:15:00Z</pubDate></item>
+        <item><link>/b</link><title>missing</title></item>
+        <item><link>/c</link><title>no zone</title><pubDate>2026-12-03 20:15</pubDate></item>
+        <item><link>//example.net.evil.com/d</link><title>redirect</title><pubDate>2026-12-03T02:15:00Z</pubDate></item>
+        </channel></rss>"""
+    monkeypatch.setattr(sources, "fetch_bytes", lambda *a, **kw: payload.encode())
+    result = sources._source({"name": "test", "url": "https://example.net/feed", "tags": ["AI前沿"]})
+    assert not result.error
+    article, = result.items
+    assert article.url == "https://example.net/a?item=a%2Fb#v"
+    assert article.title == "标题 1" and article.tags == ("AI前沿",)
+    assert article.published.astimezone(BEIJING).strftime("%d %H:%M") == "04 03:15"
+    assert not article.date_only and not article.primary
+
+
+def _read(monkeypatch, kind, data):
+    spec = next(s for s in CATALOG if s.get("kind") == kind)
+    body = data if isinstance(data, str) else json.dumps(data)
+    monkeypatch.setattr(sources, "fetch_bytes", lambda *a, **kw: body.encode())
+    result = sources._source(spec)
+    assert not result.error
+    article, = result.items
+    return article
+
+
+def test_regulators_and_media_follow_original_domains_and_publication_time(monkeypatch):
+    article = _read(monkeypatch, "csrc", {"data": {"results": [
+        {"title": "征求意见", "url": "//www.csrc.gov.cn/news", "publishedTimeStr": "2026-01-02 18:45:23"},
+    ]}})
+    assert article.primary and article.published.isoformat() == "2026-01-02T18:45:23+08:00"
+    assert article.url == "https://www.csrc.gov.cn/news"
+    article = _read(monkeypatch, "eastmoney", {"data": {"list": [
+        None, {}, {"title": "字段不完整", "showTime": "2026-01-02 19:00:00"},
+        {"title": "公告", "uniqueUrl": "https://stock.eastmoney.com/a/a.html", "showTime": "2026-01-02 19:00:01"},
+    ]}})
+    assert not article.primary and article.published.hour == 19 and not article.date_only
+    article = _read(monkeypatch, "hkma", {"result": {"records": [
+        {"title": "新聞稿", "date": "2026-01-02", "link": "https://www.hkma.gov.hk/chi/news/"},
+    ]}})
+    assert article.primary and article.date_only and article.published.date().isoformat() == "2026-01-02"
+
+
+def test_firm_newsrooms_do_not_invent_a_time(monkeypatch):
+    article = _read(monkeypatch, "deepseek", """<article><h2>时间: 2026-01-04</h2>
+        <h3 id="chat">搜索更新</h3><p>新特性</p><h2>未公布</h2><h3 id="x">待发布</h3></article>""")
+    assert article.primary and article.date_only and article.url.endswith("#chat")
+    assert article.published.day == 4 and article.summary == "新特性"
+    article = _read(monkeypatch, "anthropic", """<article><header><time>Jan 5, 2026</time></header>
+        <a href="/news/event"><h2>Conference</h2><p>New event</p></a></article>""")
+    assert article.primary and article.date_only and article.published.day == 5
+    assert article.summary == "New event" and article.title == "Conference"
+
+
+def test_papers_and_models_keep_original_provenance(monkeypatch):
+    article = _read(monkeypatch, "papers", [
+        {"paper": {"id": "2612.10123", "title": "Experiment", "summary": "Abstract",
+                   "publishedAt": "2026-12-01T02:00:00Z", "submittedOnDailyAt": "2026-12-03T03:00:00Z"}},
+    ])
+    assert article.url == "https://huggingface.co/papers/2612.10123" and article.published.day == 1
+    model = {"id": "moonshotai/Example", "createdAt": "2026-05-01T10:30:00.000Z"}
+    article = _read(monkeypatch, "models", [model, dict(model, id="fake/Other"), dict(model, private=True, id="moonshotai/X")])
+    assert article.primary and "仓库创建" in article.title
+    assert article.url == "https://huggingface.co/moonshotai/Example"
+
+
+def test_catalog_domain_failures_are_isolated_and_redacted(monkeypatch, tmp_path):
+    catalog = [dict(name=n, tags=["AI前沿"], url=f"https://example.net/{n}") for n in ("down", "bad", "ok")]
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(catalog))
+
+    def response(url, *, max_bytes):
+        assert max_bytes == 2 * 1024 * 1024
+        if url.endswith("down"):
+            raise FeedError("HTTP 429")
+        if url.endswith("bad"):
+            return b"<html>private debug message</html>"
+        return b"""<rss><channel><item><link>/first</link><title>News</title>
+            <pubDate>2026-04-02T02:00:00Z</pubDate></item></channel></rss>"""
+
+    monkeypatch.setattr(sources, "fetch_bytes", response)
+    failed, invalid, ok = sources.collect(path)
+    assert failed.error == "HTTP 429" and not failed.items
+    assert invalid.error and "private" not in invalid.error
+    assert ok.source == "ok" and len(ok.items) == 1 and not ok.error
+    path.write_text(json.dumps(catalog * 2))
+    with pytest.raises(ValueError, match="Duplicate"):
+        sources.collect(path)
