@@ -234,6 +234,8 @@ bash scripts/build-backend-macos.sh
 
 该脚本会在安装依赖后执行 `--collect-all src.services.screening`、`--collect-all futu` 和 `--collect-data akshare`。构建完成后会通过冻结可执行文件校验 `src.services.screening.pipeline`、`futu`、`orjson`、`akshare.data` 均可导入，核对选股策略数量，并确认 AkShare 的日历文件已按当前安装包的目录结构进入冻结产物，且内容逐字节一致，避免发行包在选股、热点题材、Futu 持仓导入或日线增强路径中因缺少模块/package data 降级。选股实现参考 AlphaSift。PR 主 CI 在 `requirements.txt`、Futu broker、Desktop 打包入口或相关 workflow 变化时，会分别运行 `desktop-futu-package-windows` 与 `desktop-futu-package-macos` 阻断检查。
 
+PR 的 macOS 打包检查在 `macos-15-intel` 上验证冻结后端和未签名 DMG。正式发布使用 `desktop-release.yml` 分别构建 Intel 和 Apple Silicon 版本。涉及架构相关改动时，可在 Apple Silicon 上用相同的构建脚本补充验证。
+
 3) 打包 Electron 桌面应用
 
 ```bash
