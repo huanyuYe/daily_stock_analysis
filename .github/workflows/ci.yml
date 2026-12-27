@@ -49,6 +49,7 @@ jobs:
               - 'requirements.txt'
               - 'main.py'
               - 'src/brokers/futu/**'
+              - 'scripts/check_akshare_calendar.py'
               - 'scripts/build-backend.ps1'
               - 'scripts/build-backend-macos.sh'
               - 'scripts/macos-signature-audit.sh'

@@ -99,6 +99,7 @@ hidden_imports=(
   "src.services.screening"
   "src.services.screening.pipeline"
   "orjson"
+  "akshare.data"
   "uvicorn.logging"
   "uvicorn.loops"
   "uvicorn.loops.auto"
@@ -147,7 +148,7 @@ if ! "${packaged_entry}" --help >/tmp/dsa-packaged-help.log 2>&1; then
   exit 1
 fi
 
-for module in src.services.screening.pipeline futu orjson; do
+for module in src.services.screening.pipeline futu orjson akshare.data; do
   if DSA_PACKAGED_IMPORT_PROBE="${module}" "${packaged_entry}" >/tmp/dsa-packaged-import.log 2>&1; then
     cat /tmp/dsa-packaged-import.log
   else
@@ -158,14 +159,7 @@ for module in src.services.screening.pipeline futu orjson; do
 done
 
 log "Verifying packaged AkShare calendar data..."
-packaged_akshare_calendar="${packaged_root}/_internal/akshare/file_fold/calendar.json"
-if [[ ! -f "${packaged_akshare_calendar}" ]]; then
-  packaged_akshare_calendar="${packaged_root}/akshare/file_fold/calendar.json"
-fi
-if [[ ! -f "${packaged_akshare_calendar}" ]]; then
-  echo "ERROR: packaged AkShare calendar data not found under ${packaged_root}."
-  exit 1
-fi
+"${PYTHON_BIN}" "${SCRIPT_DIR}/check_akshare_calendar.py" "${packaged_root}"
 
 log "Verifying static asset references (packaged)..."
 packaged_static="${ROOT_DIR}/dist/backend/stock_analysis/_internal/static"

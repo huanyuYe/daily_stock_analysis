@@ -84,6 +84,7 @@ $hiddenImports = @(
   'multipart.multipart',
   'json_repair',
   'orjson',
+  'akshare.data',
   'tiktoken',
   'tiktoken_ext',
   'tiktoken_ext.openai_public',
@@ -164,7 +165,7 @@ if (-not (Test-Path $packagedEntry)) {
 }
 $previousProbe = $env:DSA_PACKAGED_IMPORT_PROBE
 try {
-  foreach ($module in @('src.services.screening.pipeline', 'futu', 'orjson')) {
+  foreach ($module in @('src.services.screening.pipeline', 'futu', 'orjson', 'akshare.data')) {
     $env:DSA_PACKAGED_IMPORT_PROBE = $module
     $probeProcess = Start-Process -FilePath $packagedEntry -Wait -PassThru
     if ($probeProcess.ExitCode -ne 0) {
@@ -180,12 +181,9 @@ try {
 }
 
 Write-Host 'Verifying packaged AkShare calendar data...'
-$packagedAkshareCalendar = Join-Path 'dist\backend\stock_analysis' '_internal\akshare\file_fold\calendar.json'
-if (-not (Test-Path $packagedAkshareCalendar)) {
-  $packagedAkshareCalendar = Join-Path 'dist\backend\stock_analysis' 'akshare\file_fold\calendar.json'
-}
-if (-not (Test-Path $packagedAkshareCalendar)) {
-  throw 'Packaged AkShare calendar data not found under dist\backend\stock_analysis.'
+& $pythonBin "${PSScriptRoot}\check_akshare_calendar.py" 'dist\backend\stock_analysis'
+if ($LASTEXITCODE -ne 0) {
+  throw 'Packaged AkShare calendar verification failed.'
 }
 
 Write-Host 'Verifying static asset references (packaged)...'
