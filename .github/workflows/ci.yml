@@ -17,6 +17,8 @@ jobs:
       docker: ${{ steps.filter.outputs.docker }}
       frontend: ${{ steps.filter.outputs.frontend }}
       futu_packaging: ${{ steps.filter.outputs.futu_packaging }}
+      windows_packaging: ${{ steps.filter.outputs.windows_packaging }}
+      macos_packaging: ${{ steps.filter.outputs.macos_packaging }}
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v5
@@ -50,14 +52,19 @@ jobs:
               - 'main.py'
               - 'src/brokers/futu/**'
               - 'scripts/check_akshare_calendar.py'
-              - 'scripts/build-backend.ps1'
-              - 'scripts/build-backend-macos.sh'
-              - 'scripts/macos-signature-audit.sh'
-              - 'scripts/build-all.ps1'
-              - 'scripts/build-all-macos.sh'
+              - 'scripts/check_static_assets.py'
+              - 'scripts/pyinstaller_runtime_compat.py'
               - 'apps/dsa-desktop/**'
               - '.github/workflows/ci.yml'
               - '.github/workflows/desktop-release.yml'
+            windows_packaging:
+              - 'scripts/build-backend.ps1'
+              - 'scripts/build-all.ps1'
+            macos_packaging:
+              - 'scripts/build-backend-macos.sh'
+              - 'scripts/build-desktop-macos.sh'
+              - 'scripts/macos-signature-audit.sh'
+              - 'scripts/build-all-macos.sh'
       - name: 🧭 Filter backend-safe frontend paths
         id: backend-filter
         uses: dorny/paths-filter@v3
@@ -151,11 +158,19 @@ jobs:
             echo "Prerequisite failed: changes=$CHANGES_RESULT ai-governance=$AI_GOVERNANCE_RESULT" >&2
             exit 1
           fi
-          if [ "$BACKEND_REQUIRED" = "true" ] && [ "$BACKEND_TESTS_RESULT" != "success" ]; then
-            echo "Backend shards did not all pass: $BACKEND_TESTS_RESULT" >&2
-            exit 1
-          fi
-          echo "backend-gate passed (required=$BACKEND_REQUIRED, shards=$BACKEND_TESTS_RESULT)"
+          case "$BACKEND_REQUIRED:$BACKEND_TESTS_RESULT" in
+            true:success|false:skipped)
+              echo "backend-gate passed (required=$BACKEND_REQUIRED, shards=$BACKEND_TESTS_RESULT)"
+              ;;
+            *:cancelled)
+              echo "::error title=Backend checks cancelled::Verification incomplete. Check the latest PR run."
+              exit 1
+              ;;
+            *)
+              echo "Backend gate failed: required=$BACKEND_REQUIRED, shards=$BACKEND_TESTS_RESULT" >&2
+              exit 1
+              ;;
+          esac
 
   docker-build:
     name: docker-build
@@ -197,7 +212,7 @@ jobs:
     name: desktop-futu-package-windows
     runs-on: windows-latest
     needs: [changes, ai-governance]
-    if: needs.changes.outputs.futu_packaging == 'true'
+    if: needs.changes.outputs.futu_packaging == 'true' || needs.changes.outputs.windows_packaging == 'true'
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v5
@@ -225,7 +240,7 @@ jobs:
     # Validate the Intel release target here. Desktop releases still build both architectures.
     runs-on: macos-15-intel
     needs: [changes, ai-governance]
-    if: needs.changes.outputs.futu_packaging == 'true'
+    if: needs.changes.outputs.futu_packaging == 'true' || needs.changes.outputs.macos_packaging == 'true'
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v5

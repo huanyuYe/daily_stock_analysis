@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [修复] PR 后端检查单独标明分片取消，拒绝缺失或矛盾的触发结果。桌面构建按平台触发，补齐静态资源校验、PyInstaller 运行时钩子和 macOS 桌面打包脚本的检查。
 - [修复] 订阅简报可分别设置来源超时，减少 OpenAI、Anthropic 和英伟达开发者博客响应较慢时的漏采
 - [改进] 订阅简报补充 Kimi、智谱、MiniMax 的官方更新和企业 AI 部署案例，按原文日期识别智谱公告并过滤 Kimi Code 和 Claude Code 的预发布标签
 - [新功能] 增加按北京时间早中晚推送的市场与 AI 订阅简报，支持自定义标签、原文和前情跳转、单次额度快讯及受限的 Codex 中文提炼

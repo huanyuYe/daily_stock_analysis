@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -99,6 +100,36 @@ def test_heavy_ci_jobs_are_path_filtered_and_backend_tests_are_sharded() -> None
     assert '--first-shard-overhead "${PYTEST_FIRST_SHARD_OVERHEAD:-0}"' in ci_gate
     assert '.github/ci-test-durations.json' in ci_gate
     assert '--durations=30' in ci_gate
+
+
+def test_backend_gate_rejects_incomplete_required_checks() -> None:
+    """Run the real gate script with valid, missing and inconsistent job outputs."""
+    gate = _workflow(".github/workflows/ci.yml")["jobs"]["backend-gate"]
+    summary = gate["steps"][0]["run"]
+    for changes, governance, required, shards, expected in (
+        ("success", "success", "true", "success", 0),
+        ("success", "success", "false", "skipped", 0),
+        ("success", "success", "true", "skipped", 1),
+        ("success", "success", "true", "failure", 1),
+        ("success", "success", "true", "cancelled", 1),
+        ("success", "success", "", "skipped", 1),
+        ("success", "success", "false", "failure", 1),
+        ("failure", "success", "false", "skipped", 1),
+        ("success", "failure", "false", "skipped", 1),
+    ):
+        result = subprocess.run(
+            ["bash", "-e", "-c", summary],
+            env={
+                "CHANGES_RESULT": changes,
+                "AI_GOVERNANCE_RESULT": governance,
+                "BACKEND_REQUIRED": required,
+                "BACKEND_TESTS_RESULT": shards,
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == expected, (changes, governance, required, shards, result.stderr)
+        assert ("Backend checks cancelled" in result.stdout) == (shards == "cancelled")
 
 
 def test_backend_filter_covers_mixed_changes_and_shared_web_assets() -> None:
