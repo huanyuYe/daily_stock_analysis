@@ -81,8 +81,11 @@ docs: 更新 README 部署说明
 | backend-gate | `scripts/ci_gate.sh`（py_compile + flake8 严重错误 + 本地核心脚本 + offline pytest） | ✅ |
 | docker-build | Docker 镜像构建与关键模块导入 smoke | ✅ |
 | web-gate | 前端变更时执行 `npm run lint` + `npm run build` | ✅（触发时） |
+| `desktop-futu-package-windows` / `desktop-futu-package-macos` | [桌面打包检查](desktop-package.md)按平台触发，共享输入变动时检查两端 | ✅（触发时） |
 | pr-review | 暂停 PR 自动触发，仅保留维护者通过 `workflow_dispatch` 按 PR 编号手动运行；通过 GitHub API 读取 PR 元数据和 diff，不检出或执行 fork PR 代码 | ❌（辅助项） |
 | network-smoke | 定时/手动执行 `pytest -m network` + `scripts/test.sh quick`（非阻断） | ❌（观测项） |
+
+同一 PR 推送新提交时，CI 会取消仍在运行的旧版本。如果后端分片已取消，`backend-gate` 会提示验证未完成，请查看最新提交的运行记录。前置检查通过后，只有必需的测试全部成功，或路径规则明确允许跳过且实际已跳过，汇总才会通过。
 
 **本地运行检查：**
 

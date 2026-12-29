@@ -232,7 +232,16 @@ powershell -ExecutionPolicy Bypass -File scripts\build-backend.ps1
 bash scripts/build-backend-macos.sh
 ```
 
-该脚本会在安装依赖后执行 `--collect-all src.services.screening`、`--collect-all futu` 和 `--collect-data akshare`。构建完成后会通过冻结可执行文件校验 `src.services.screening.pipeline`、`futu`、`orjson`、`akshare.data` 均可导入，核对选股策略数量，并确认 AkShare 的日历文件已按当前安装包的目录结构进入冻结产物，且内容逐字节一致，避免发行包在选股、热点题材、Futu 持仓导入或日线增强路径中因缺少模块/package data 降级。选股实现参考 AlphaSift。PR 主 CI 在 `requirements.txt`、Futu broker、Desktop 打包入口或相关 workflow 变化时，会分别运行 `desktop-futu-package-windows` 与 `desktop-futu-package-macos` 阻断检查。
+该脚本会在安装依赖后执行 `--collect-all src.services.screening`、`--collect-all futu` 和 `--collect-data akshare`。构建完成后会通过冻结可执行文件校验 `src.services.screening.pipeline`、`futu`、`orjson`、`akshare.data` 均可导入，核对选股策略数量，并确认 AkShare 的日历文件已按当前安装包的目录结构进入冻结产物，且内容逐字节一致，避免发行包在选股、热点题材、Futu 持仓导入或日线增强路径中因缺少模块/package data 降级。选股实现参考 AlphaSift。
+
+PR 的桌面打包检查按变更路径触发。多个路径命中时，运行所有涉及的平台。
+
+| 变更范围 | 触发的打包检查 |
+| --- | --- |
+| `requirements.txt`、`main.py`、Futu broker、`apps/dsa-desktop/`、CI 或桌面发布工作流 | Windows 和 macOS |
+| `check_akshare_calendar.py`、`check_static_assets.py`、`pyinstaller_runtime_compat.py` | Windows 和 macOS |
+| `build-backend.ps1`、`build-all.ps1` | Windows 冻结后端 |
+| `build-backend-macos.sh`、`build-desktop-macos.sh`、`build-all-macos.sh`、`macos-signature-audit.sh` | macOS 冻结后端和 DMG |
 
 PR 的 macOS 打包检查在 `macos-15-intel` 上验证冻结后端和未签名 DMG。正式发布使用 `desktop-release.yml` 分别构建 Intel 和 Apple Silicon 版本。涉及架构相关改动时，可在 Apple Silicon 上用相同的构建脚本补充验证。
 
@@ -315,6 +324,10 @@ win-unpacked/
 - 版本检查失败、GitHub API 超时、更新元数据缺失或下载安装异常时，会记录到 `logs/desktop.log`，设置页手动检查时会展示错误状态
 
 ## 常见问题
+
+### macOS 打包检查没有启动
+
+先核对 PR 最新提交。如果旧运行因新提交被取消，查看新运行即可。如果最新运行的 `desktop-futu-package-macos` 没有执行任何步骤，且 GitHub 注释显示 `The job was not acquired by Runner`，说明该任务未分配到构建机。等资源可用后，可在 Actions 中单独重跑该任务。若已有失败步骤，先检查对应日志。
 
 ### 启动后一直显示 "Preparing backend..."
 

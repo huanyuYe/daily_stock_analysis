@@ -83,9 +83,12 @@ After opening a PR, CI will automatically run the following PR checks:
 | `backend-gate` | `scripts/ci_gate.sh` — py_compile + flake8 critical errors + `./scripts/test.sh code` + `./scripts/test.sh yfinance` + offline pytest | ✅ |
 | `docker-build` | Docker image build and key module import smoke test | ✅ |
 | `web-gate` | `npm run lint` + `npm run build` (triggered when `apps/dsa-web/` changes) | ✅ (when triggered) |
+| `desktop-futu-package-windows` / `desktop-futu-package-macos` | [Desktop packaging checks](desktop-package.md) run on each affected platform. Shared inputs trigger both. | ✅ (when triggered) |
 | `pr-review` | Automatic PR triggering is temporarily paused. Maintainers can still run it by PR number through `workflow_dispatch`; it reads PR metadata and diff through the GitHub API and never checks out or executes fork PR code. | ❌ (advisory) |
 
 Separately, the repository also has a non-blocking `network-smoke` workflow in `.github/workflows/network-smoke.yml`, but it is only triggered by `schedule` and `workflow_dispatch`, not by pull requests.
+
+New commits to a PR cancel its previous CI run. If `backend-gate` reports cancelled shards, check the latest commit for a complete result. After prerequisites pass, the gate accepts successful required tests or an explicit path-based skip that matches the job result.
 
 **Running checks locally:**
 
